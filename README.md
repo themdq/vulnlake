@@ -36,7 +36,10 @@ uv run vulnlake backtest                        # first run: about 1.7 GB and 10
 uv run vulnlake worklist superset
 uv run vulnlake as-of 2026-12-16 CVE-2023-20867
 uv run streamlit run apps/dashboard/app.py
+(cd apps/api && go run . -extract ../../data/extract)   # optional JSON API on port 8080
 ```
+
+The API needs Go and a C compiler. Its contract is [openapi.yaml](apps/api/openapi.yaml).
 
 `uv run vulnlake daily` catches up on any days missed since.
 
@@ -48,7 +51,7 @@ KEV, CVE List, EPSS, OSV
   -> bronze: Iceberg tables written by PyIceberg
   -> silver: full history of each CVE and KEV entry (dbt)
   -> gold: tiers, deadlines, backtest (dbt on DuckDB)
-  -> Parquet extract -> dashboard
+  -> Parquet extract -> dashboard and a read-only Go API
 ```
 
 Decisions worth a look:

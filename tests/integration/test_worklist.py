@@ -104,9 +104,15 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
     # The backtest has its own fixture: test_backtest.py.
     dbt.run(data / "lake.duckdb", "build", *WITHOUT_BACKTEST, artifacts=data)
     with duckdb.connect(str(data / "lake.duckdb")) as connection:
-        for table in ("backtest_event", "backtest_workload"):
-            connection.execute(f"create table gold.{table} as select 1 as unused")
-    extract_parquet.write(data / "lake.duckdb", data / "extract")
+        connection.execute(
+            """
+            create table gold.backtest_event (rule_name text, outcome text, as_of_date date);
+            create table gold.backtest_workload
+                (rule_name text, as_of_date date, flagged_count bigint, total_count bigint);
+            """
+        )
+    rules = dbt.load_rules()
+    extract_parquet.write(data / "lake.duckdb", data / "extract", rules, date(2026, 12, 3))
     return data / "lake.duckdb"
 
 

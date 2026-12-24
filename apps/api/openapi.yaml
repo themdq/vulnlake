@@ -1,0 +1,145 @@
+openapi: 3.0.3
+info:
+  title: Exploit-Risk Lakehouse
+  version: "1"
+  description: >
+    Read-only results from the Parquet extract. All dates are UTC. An as_of date means
+    "public before 00:00 UTC on that day". KEV listing is not first exploitation, and
+    deadlines are a reading of CISA BOD 26-04, not compliance advice.
+paths:
+  /healthz:
+    get:
+      responses:
+        "200":
+          description: The extract can be read
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, newest_day]
+                properties:
+                  status: {type: string, enum: [ok]}
+                  newest_day: {type: string, format: date, nullable: true}
+        "503": {$ref: "#/components/responses/Error"}
+  /v1/cves/{id}:
+    get:
+      summary: What was public about a CVE before a date
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, pattern: '^CVE-\d+-\d+$'}}
+        - {name: as_of, in: query, description: Today if left out, schema: {type: string, format: date}}
+      responses:
+        "200":
+          description: Null means not known on that day
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Cve"}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/assets/{id}/worklist:
+    get:
+      summary: Every CVE matched to an asset, soonest deadline first
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: as_of, in: query, description: The newest day if left out, schema: {type: string, format: date}}
+      responses:
+        "200":
+          description: One item per CVE
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Worklist"}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/backtest:
+    get:
+      summary: The backtest, as computed by the pipeline
+      responses:
+        "200":
+          description: Every rate comes with its interval and workload
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Backtest"}
+        "500": {$ref: "#/components/responses/Error"}
+components:
+  responses:
+    Error:
+      description: What went wrong
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: {type: string}
+  schemas:
+    Cve:
+      type: object
+      additionalProperties: false
+      required: [cve_id, as_of, state, cvss_score, ssvc_exploitation, ssvc_automatable, ssvc_technical_impact, in_kev, kev_date_added, kev_ransomware_use]
+      properties:
+        cve_id: {type: string}
+        as_of: {type: string, format: date}
+        state: {type: string, nullable: true}
+        cvss_score: {type: number, nullable: true}
+        ssvc_exploitation: {type: string, nullable: true}
+        ssvc_automatable: {type: string, nullable: true}
+        ssvc_technical_impact: {type: string, nullable: true}
+        in_kev: {type: boolean}
+        kev_date_added: {type: string, format: date, nullable: true}
+        kev_ransomware_use: {type: string, nullable: true}
+    Worklist:
+      type: object
+      additionalProperties: false
+      required: [asset_id, as_of, items]
+      properties:
+        asset_id: {type: string}
+        as_of: {type: string, format: date}
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [cve_id, packages, tier, reason, in_kev, bod_outcome, ssvc_assumed, clock_start, due_date]
+            properties:
+              cve_id: {type: string}
+              packages: {type: array, items: {type: string}, description: Package URLs}
+              tier: {type: string}
+              reason: {type: string, nullable: true}
+              in_kev: {type: boolean}
+              bod_outcome: {type: string}
+              ssvc_assumed: {type: boolean}
+              clock_start: {type: string, format: date}
+              due_date: {type: string, format: date, nullable: true, description: Null means the next upgrade}
+    Backtest:
+      type: object
+      additionalProperties: false
+      required: [rules, caveat, periods]
+      properties:
+        rules: {type: string}
+        caveat: {type: string}
+        periods:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, first, last, results]
+            properties:
+              name: {type: string}
+              first: {type: string, format: date}
+              last: {type: string, format: date}
+              results:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [rule, caught, missed, unpublished, rate, interval, flagged_per_day, population]
+                  properties:
+                    rule: {type: string}
+                    caught: {type: integer}
+                    missed: {type: integer}
+                    unpublished: {type: integer}
+                    rate: {type: number, nullable: true}
+                    interval: {type: array, minItems: 2, maxItems: 2, items: {type: number}}
+                    flagged_per_day: {type: integer}
+                    population: {type: integer}

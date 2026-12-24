@@ -167,10 +167,15 @@ def _daily(args: argparse.Namespace) -> None:
         _build(args)
 
 
+def _yesterday() -> date:
+    """The last day that is over, so that two runs on one day agree."""
+    return datetime.now(UTC).date() - timedelta(days=1)
+
+
 def _build(args: argparse.Namespace) -> None:
     database = args.data_dir / "lake.duckdb"
     dbt.run(database, "build")
-    extract_parquet.write(database, args.data_dir / "extract")
+    extract_parquet.write(database, args.data_dir / "extract", dbt.load_rules(), _yesterday())
     print("dbt: build passed")
 
 
@@ -211,7 +216,7 @@ def _backtest(args: argparse.Namespace) -> None:
         raw_root=args.data_dir / "raw",
         folder=args.output,
         rules=dbt.load_rules(),
-        last=datetime.now(UTC).date() - timedelta(days=1),
+        last=_yesterday(),
     )
     print(f"backtest: wrote {report}")
 

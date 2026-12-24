@@ -3,7 +3,7 @@
 Answers two questions: which CVEs matter for a software inventory today, and what was publicly known about a CVE on a past date. The headline deliverable is a reproducible backtest against CISA KEV.
 
 - Plan and milestones: `docs/PLAN.md`. Decisions: `docs/adr/`.
-- Status: Milestones 1 to 3 and 5, plus the dashboard, README and Airflow DAG from 6, are built and run locally on live data. Rules v1 are frozen. Next is Milestone 4, AWS: ask before any change there.
+- Status: Milestones 1 to 3 and 5, plus the dashboard, README and Airflow DAG from 6, are built and run locally on live data. The Go API (7) is built too. Rules v1 are frozen. Next is Milestone 4, AWS: ask before any change there.
 
 ## Ask first
 - Any git push.
@@ -22,6 +22,7 @@ Answers two questions: which CVEs matter for a software inventory today, and wha
 - What to upgrade on an asset from `config/assets.yml`: `uv run vulnlake worklist superset`
 - Dashboard, over the Parquet extract that `daily` writes: `uv run streamlit run apps/dashboard/app.py`
 - The daily run as an Airflow DAG, in its own environment: `airflow/`. Test: `cd airflow && uv run pytest`
+- Go API over the same extract: `cd apps/api && go run . -extract ../../data/extract`. Test: `go test ./...`. Contract: `apps/api/openapi.yaml`
 - Any dbt command, with the rules passed in: `uv run vulnlake dbt build`
 - Live schema check: `uv run vulnlake check-sources`
 

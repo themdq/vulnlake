@@ -112,6 +112,7 @@ Built on 2026-12-24. Every local acceptance check below passed on live data. The
   - Tests: Go handler tests on a small fixture extract, checked against an OpenAPI file.
   - Done: the API and a direct DuckDB query return the same worklist for the same date.
   - Rough guess: 8 to 10 h.
+  - Built on 2026-12-24. On live data it matched direct DuckDB queries for all 127 worklist rows and for 200 random CVEs on random dates. The backtest summary is written by Python into the extract, so Go computes no interval.
 
 ## Test strategy
 - **Unit:** parsers against small saved fixtures, including the real broken KEV commit. No network in PR tests.

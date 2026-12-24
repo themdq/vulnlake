@@ -1,5 +1,6 @@
 """The Parquet extract, and the dashboard that reads only that."""
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -8,10 +9,11 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from tests.integration.test_backtest import lake as backtest_lake  # noqa: F401
-from vulnlake import backtest, extract_parquet, worklist
+from vulnlake import backtest, dbt, extract_parquet, worklist
 from vulnlake.parse.inventory import purl
 
 APP = Path("apps/dashboard/app.py").resolve()
+LAST = date(2026, 7, 5)
 TIERS = ["Exploited", "Likely", "Severe", "Backlog"]
 
 
@@ -42,7 +44,7 @@ def extract(backtest_lake: Path, tmp_path_factory: pytest.TempPathFactory) -> Pa
         )
         connection.execute("create table gold.cve_signal as select 'CVE-1-2' as cve_id")
     folder = tmp_path_factory.mktemp("extract")
-    extract_parquet.write(backtest_lake, folder)
+    extract_parquet.write(backtest_lake, folder, dbt.load_rules(), LAST)
     return folder
 
 
@@ -66,9 +68,18 @@ def test_a_worklist_can_be_read_for_a_past_day(extract: Path) -> None:
     assert (past.as_of, past.packages[0].due) == (date(2026, 7, 2), date(2026, 8, 30))
 
 
+def test_summary_gives_each_rate_with_its_interval_and_workload(extract: Path) -> None:
+    summary = json.loads((extract / "backtest_summary.json").read_text("utf-8"))
+    (signal,) = [r for r in summary["periods"][0]["results"] if r["rule"] == "signal"]
+    assert (signal["caught"], signal["missed"], signal["unpublished"]) == (4, 5, 1)
+    assert signal["interval"][0] < signal["rate"] < signal["interval"][1]
+    assert signal["flagged_per_day"] > 0
+    assert summary["periods"][1]["results"] == []
+
+
 def test_writing_again_replaces_the_extract(extract: Path, backtest_lake: Path) -> None:  # noqa: F811
     before = sorted(path.name for path in extract.iterdir())
-    extract_parquet.write(backtest_lake, extract)
+    extract_parquet.write(backtest_lake, extract, dbt.load_rules(), LAST)
     assert sorted(path.name for path in extract.iterdir()) == before
 
 

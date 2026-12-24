@@ -136,6 +136,32 @@ def periods_of(rules: dict[str, Any], last: date) -> list[tuple[str, date, date]
     ]
 
 
+def summary(
+    connection: duckdb.DuckDBPyConnection, rules: dict[str, Any], last: date
+) -> dict[str, Any]:
+    """The same result as data, for readers that must not compute it again."""
+    periods = []
+    for name, start, end in periods_of(rules, last):
+        results = []
+        for result in read_results(connection, start, end):
+            judged = result.caught + result.missed
+            results.append(
+                {
+                    "rule": result.rule,
+                    "caught": result.caught,
+                    "missed": result.missed,
+                    "unpublished": result.unpublished,
+                    "rate": result.caught / judged if judged else None,
+                    "interval": wilson_interval(result.caught, judged),
+                    "flagged_per_day": result.flagged,
+                    "population": result.population,
+                }
+            )
+        periods.append({"name": name, "first": str(start), "last": str(end), "results": results})
+    caveat = "KEV listing is not first exploitation. Only the final period is a fair test."
+    return {"rules": rules["version"], "caveat": caveat, "periods": periods}
+
+
 def write_report(
     database: Path, raw_root: Path, folder: Path, rules: dict[str, Any], last: date
 ) -> Path:
