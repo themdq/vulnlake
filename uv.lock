@@ -1667,6 +1667,7 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pyiceberg", extra = ["pyarrow", "pyiceberg-core", "sql-sqlite"] },
     { name = "pyyaml" },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -1690,6 +1691,7 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=26,<27" },
     { name = "pyiceberg", extras = ["pyarrow", "pyiceberg-core", "sql-sqlite"], specifier = ">=0.12,<0.13" },
     { name = "pyyaml", specifier = ">=6,<7" },
+    { name = "tzdata", specifier = ">=2026.1" },
 ]
 
 [package.metadata.requires-dev]
