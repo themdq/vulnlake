@@ -23,6 +23,7 @@ Answers two questions: which CVEs matter for a software inventory today, and wha
 - Dashboard, over the Parquet extract that `daily` writes: `uv run streamlit run apps/dashboard/app.py`
 - The daily run as an Airflow DAG, in its own environment: `airflow/`. Test: `cd airflow && uv run pytest`
 - Go API over the same extract: `cd apps/api && go run . -extract ../../data/extract`. Test: `go test ./...`. Contract: `apps/api/openapi.yaml`
+- Terraform in `infra/` is written, never applied. Safe checks: `terraform validate` and `terraform test` (mock AWS)
 - Any dbt command, with the rules passed in: `uv run vulnlake dbt build`
 - Live schema check: `uv run vulnlake check-sources`
 

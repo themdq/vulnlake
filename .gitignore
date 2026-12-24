@@ -23,3 +23,10 @@ __pycache__/
 /dbt/logs/
 /logs/
 /dbt/.user.yml
+
+# Terraform. The lock file is committed.
+/infra/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
