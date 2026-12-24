@@ -36,36 +36,35 @@ def wilson_interval(successes: int, trials: int) -> tuple[float, float]:
     return (centre - spread) / scale, (centre + spread) / scale
 
 
-def read_results(database: Path, first: date, last: date) -> list[Result]:
+def read_results(connection: duckdb.DuckDBPyConnection, first: date, last: date) -> list[Result]:
     """Every rule's result for listings from `first` to `last`, best catch rate first."""
-    with duckdb.connect(str(database), read_only=True) as connection:
-        rows = connection.execute(
-            """
-            with events as (
-                select
-                    rule_name,
-                    count(*) filter (where outcome = 'caught') as caught,
-                    count(*) filter (where outcome = 'missed') as missed,
-                    count(*) filter (where outcome = 'not_published') as unpublished
-                from gold.backtest_event
-                where as_of_date between $first and $last
-                group by rule_name
-            ),
-            workload as (
-                select
-                    rule_name,
-                    cast(median(flagged_count) as bigint) as flagged,
-                    cast(median(total_count) as bigint) as population
-                from gold.backtest_workload
-                where as_of_date between $first and $last
-                group by rule_name
-            )
-            select rule_name, caught, missed, unpublished, flagged, population
-            from events join workload using (rule_name)
-            order by caught desc, rule_name
-            """,
-            {"first": first, "last": last},
-        ).fetchall()
+    rows = connection.execute(
+        """
+        with events as (
+            select
+                rule_name,
+                count(*) filter (where outcome = 'caught') as caught,
+                count(*) filter (where outcome = 'missed') as missed,
+                count(*) filter (where outcome = 'not_published') as unpublished
+            from gold.backtest_event
+            where as_of_date between $first and $last
+            group by rule_name
+        ),
+        workload as (
+            select
+                rule_name,
+                cast(median(flagged_count) as bigint) as flagged,
+                cast(median(total_count) as bigint) as population
+            from gold.backtest_workload
+            where as_of_date between $first and $last
+            group by rule_name
+        )
+        select rule_name, caught, missed, unpublished, flagged, population
+        from events join workload using (rule_name)
+        order by caught desc, rule_name
+        """,
+        {"first": first, "last": last},
+    ).fetchall()
     return [Result(*row) for row in rows]
 
 
@@ -125,6 +124,18 @@ def _row(result: Result) -> str:
     )
 
 
+def periods_of(rules: dict[str, Any], last: date) -> list[tuple[str, date, date]]:
+    """Name, first day and last day of each period. Final is the only fair test."""
+    window = rules["backtest"]
+    first, until, final = (
+        window[key] for key in ("first_listing_day", "exploratory_until", "final_from")
+    )
+    return [
+        (f"Exploratory: {first} to {until}", first, until),
+        (f"Final: from {final}", final, last),
+    ]
+
+
 def write_report(
     database: Path, raw_root: Path, folder: Path, rules: dict[str, Any], last: date
 ) -> Path:
@@ -132,14 +143,12 @@ def write_report(
 
     `last` should be a day that is over, so that two runs on the same day agree.
     """
-    window = rules["backtest"]
-    first: date = window["first_listing_day"]
-    periods = {
-        f"Exploratory: {first} to {window['exploratory_until']}": read_results(
-            database, first, window["exploratory_until"]
-        ),
-        f"Final: from {window['final_from']}": read_results(database, window["final_from"], last),
-    }
+    first: date = rules["backtest"]["first_listing_day"]
+    with duckdb.connect(str(database), read_only=True) as connection:
+        periods = {
+            name: read_results(connection, start, end)
+            for name, start, end in periods_of(rules, last)
+        }
     folder.mkdir(parents=True, exist_ok=True)
     report = folder / f"{rules['version']}.md"
     report.write_text(render(rules["version"], periods, first=first, last=last), encoding="utf-8")

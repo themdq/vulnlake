@@ -13,7 +13,7 @@ import duckdb
 import pytest
 
 from tests.lake import cve_record, item, save_cve_changes, save_epss, save_kev, truncate_lake
-from vulnlake import cli, dbt
+from vulnlake import cli, dbt, extract_parquet
 from vulnlake.raw_store import RawStore
 
 MATCHED = datetime(2026, 12, 1, 18, tzinfo=UTC)
@@ -103,6 +103,10 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
     cli.main(["--data-dir", str(data), "load"])
     # The backtest has its own fixture: test_backtest.py.
     dbt.run(data / "lake.duckdb", "build", *WITHOUT_BACKTEST, artifacts=data)
+    with duckdb.connect(str(data / "lake.duckdb")) as connection:
+        for table in ("backtest_event", "backtest_workload"):
+            connection.execute(f"create table gold.{table} as select 1 as unused")
+    extract_parquet.write(data / "lake.duckdb", data / "extract")
     return data / "lake.duckdb"
 
 

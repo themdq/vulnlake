@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 
-from vulnlake import backtest, dbt, http, source_check, worklist
+from vulnlake import backtest, dbt, extract_parquet, http, source_check, worklist
 from vulnlake.extract import cve, epss, inventory, kev, osv
 from vulnlake.lake.catalog import local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
@@ -165,7 +165,9 @@ def _daily(args: argparse.Namespace) -> None:
 
 
 def _build(args: argparse.Namespace) -> None:
-    dbt.run(args.data_dir / "lake.duckdb", "build")
+    database = args.data_dir / "lake.duckdb"
+    dbt.run(database, "build")
+    extract_parquet.write(database, args.data_dir / "extract")
     print("dbt: build passed")
 
 
@@ -187,7 +189,8 @@ def _as_of(args: argparse.Namespace) -> None:
 def _worklist(args: argparse.Namespace) -> None:
     tiers = [tier["name"] for tier in dbt.load_rules()["tiers"]]
     try:
-        work = worklist.read(args.data_dir / "lake.duckdb", args.asset_id, tiers)
+        with extract_parquet.connect(args.data_dir / "extract") as connection:
+            work = worklist.read(connection, args.asset_id, tiers)
     except LookupError as error:
         sys.exit(str(error))
     print(worklist.render(work, tiers))
