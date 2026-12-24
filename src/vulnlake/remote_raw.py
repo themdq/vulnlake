@@ -5,6 +5,8 @@ are there. Several processes on one machine may pull and push at the same time.
 """
 
 import hashlib
+import os
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,7 +22,8 @@ if TYPE_CHECKING:
 
 _PREFIX = "raw/"
 _WORKERS = 8
-_ATTEMPTS = 3
+_ATTEMPTS = 5
+_FIRST_PAUSE = 0.5  # seconds, doubled after each clash
 _CHUNK = 1 << 20
 
 
@@ -52,6 +55,10 @@ class RemoteRaw:
 
         def upload(files: tuple[Path, Path]) -> bool:
             raw, sidecar = files
+            # Checked first: what is in S3 can never be replaced.
+            entry = ManifestEntry.from_json(sidecar.read_text(encoding="utf-8"))
+            if _sha256(raw) != entry.sha256:
+                raise ValueError(f"{entry.path} does not match its recorded hash")
             self._upload(raw_root, raw)
             return self._upload(raw_root, sidecar)  # last: it marks the file as pushed
 
@@ -85,6 +92,8 @@ class RemoteRaw:
             with partial.open("xb") as file:
                 for chunk in body.iter_chunks(_CHUNK):
                     file.write(chunk)
+                file.flush()
+                os.fsync(file.fileno())
             partial.replace(target)
         finally:
             partial.unlink(missing_ok=True)
@@ -107,6 +116,7 @@ class RemoteRaw:
                 # S3 answers this while another write of the same key is in progress.
                 if code != "ConditionalRequestConflict" or attempt == _ATTEMPTS:
                     raise
+                time.sleep(_FIRST_PAUSE * 2 ** (attempt - 1))
                 attempt += 1
 
         digest = hashlib.sha256()
@@ -114,7 +124,11 @@ class RemoteRaw:
             _CHUNK
         ):
             digest.update(chunk)
-        with path.open("rb") as file:
-            if digest.digest() != hashlib.file_digest(file, "sha256").digest():
-                raise RemoteConflictError(f"s3://{self._bucket}/{key} has different content")
+        if digest.hexdigest() != _sha256(path):
+            raise RemoteConflictError(f"s3://{self._bucket}/{key} has different content")
         return False
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()

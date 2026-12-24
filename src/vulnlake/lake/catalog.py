@@ -18,7 +18,11 @@ def local_catalog(data_dir: Path) -> Catalog:
 
 
 def glue_catalog(bucket: str, region: str) -> Catalog:
-    """The Glue catalog of one region. Tables land in `warehouse/<database>/<table>`."""
+    """The Glue catalog of one region.
+
+    Tables land in `warehouse/<database>/<table>` because Terraform sets that location on
+    each Glue database. The warehouse given here is used only for a database without one.
+    """
     return load_catalog(
         "aws", type="glue", warehouse=f"s3://{bucket}/warehouse", **{"client.region": region}
     )

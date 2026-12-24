@@ -1,5 +1,7 @@
 """Raw files in S3, faked with moto."""
 
+import os
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -134,12 +136,48 @@ def test_a_sidecar_that_another_process_just_wrote_is_compared(
         RemoteRaw(BUCKET, Race(s3, "", "")).push(tmp_path)  # type: ignore[arg-type]
 
 
-def test_a_conditional_write_clash_is_retried(s3: S3Client, tmp_path: Path) -> None:
+@pytest.fixture
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The pauses asked for, without waiting for them."""
+    asked: list[float] = []
+    monkeypatch.setattr(time, "sleep", asked.append)
+    return asked
+
+
+def test_a_conditional_write_clash_is_retried(
+    s3: S3Client, tmp_path: Path, pauses: list[float]
+) -> None:
     save(tmp_path)
     busy = Flaky(s3, "kev.json", "ConditionalRequestConflict")
 
     assert RemoteRaw(BUCKET, busy).push(tmp_path) == 1  # type: ignore[arg-type]
     assert len(keys(s3)) == 2
+    assert len(pauses) == 1
+
+
+def test_a_clash_that_does_not_end_is_an_error_after_growing_pauses(
+    s3: S3Client, tmp_path: Path, pauses: list[float]
+) -> None:
+    save(tmp_path)
+    busy = Flaky(s3, "kev.json", "ConditionalRequestConflict", times=100)
+
+    with pytest.raises(ClientError, match="ConditionalRequestConflict"):
+        RemoteRaw(BUCKET, busy).push(tmp_path)  # type: ignore[arg-type]
+
+    assert pauses == [0.5, 1, 2, 4]
+    assert keys(s3) == []
+
+
+def test_push_refuses_a_raw_file_that_does_not_match_its_sidecar(
+    s3: S3Client, tmp_path: Path
+) -> None:
+    entry = save(tmp_path, b"raw")
+    (tmp_path / entry.path).write_bytes(b"damaged")
+
+    with pytest.raises(ValueError, match=f"{entry.path} does not match its recorded hash"):
+        RemoteRaw(BUCKET, s3).push(tmp_path)
+
+    assert keys(s3) == []
 
 
 def test_push_skips_a_sidecar_without_its_raw_file(s3: S3Client, tmp_path: Path) -> None:
@@ -180,6 +218,24 @@ def test_fetch_downloads_a_missing_file_whole(s3: S3Client, tmp_path: Path) -> N
     target = tmp_path / "second" / entry.path
     assert target.read_bytes() == b"raw"
     assert list(target.parent.iterdir()) == [target], "no partial file is left"
+
+
+def test_a_download_is_on_disk_before_it_gets_its_name(
+    s3: S3Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = save(tmp_path / "first", b"raw")
+    remote = RemoteRaw(BUCKET, s3)
+    remote.push(tmp_path / "first")
+    target = tmp_path / "second" / entry.path
+    synced: list[tuple[int, bool]] = []
+
+    def fsync(descriptor: int) -> None:
+        synced.append((os.fstat(descriptor).st_size, target.exists()))
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    remote.fetch(tmp_path / "second", entry)
+
+    assert synced == [(3, False)], "the whole content, before the rename"
 
 
 def test_fetch_leaves_a_file_that_is_already_there(s3: S3Client, tmp_path: Path) -> None:

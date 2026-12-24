@@ -3,6 +3,7 @@
 PyArrow does not use boto3, so moto runs as a local server rather than patching boto3.
 """
 
+import argparse
 import gzip
 import json
 import urllib.request
@@ -163,19 +164,27 @@ def test_load_pushes_raw_files_before_it_loads_them(aws: None, tmp_path: Path) -
     assert len(cloud_rows("bronze.kev_snapshot")) == 1
 
 
-def test_load_loads_nothing_if_the_push_fails(aws: None, tmp_path: Path) -> None:
-    data = tmp_path / "data"
+def conflicting_raw_file(data: Path) -> None:
+    """A raw file whose key in S3 already holds something else, so a push fails."""
     save_kev(data, NOON, [item("CVE-1-1")])
     (raw,) = (data / "raw").rglob("kev.json")
     key = f"raw/{raw.relative_to(data / 'raw').as_posix()}"
     boto3.client("s3").put_object(Bucket=BUCKET, Key=key, Body=b"other")
 
-    with pytest.raises(RemoteConflictError):
-        run(data, "load")
 
+def nothing_is_loaded() -> None:
     with glue_catalog(BUCKET, REGION) as catalog:
         assert not catalog.table_exists("bronze.kev_snapshot")
         assert not catalog.table_exists("ops.manifest")
+
+
+def test_load_loads_nothing_if_the_push_fails(aws: None, tmp_path: Path) -> None:
+    conflicting_raw_file(tmp_path / "data")
+
+    with pytest.raises(RemoteConflictError):
+        run(tmp_path / "data", "load")
+
+    nothing_is_loaded()
 
 
 def test_a_missing_epss_day_fails_but_what_arrived_is_pushed(
@@ -195,13 +204,11 @@ def test_a_missing_epss_day_fails_but_what_arrived_is_pushed(
     assert len(uploaded()) == 2
 
 
-def test_daily_extracts_pushes_and_loads_without_building(
-    aws: None,
-    kev_upstream: GitUpstream,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+@pytest.fixture
+def daily_sources(
+    kev_upstream: GitUpstream, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """One KEV version, one CVE record, no OSV matches and no EPSS file on any day."""
     cve_list = GitUpstream(tmp_path / "cves")
     commit_catalog(kev_upstream, ["CVE-2026-0001"])
     commit_record(cve_list, "CVE-2026-0001", "2026-12-01T00:00:00Z")
@@ -212,6 +219,37 @@ def test_daily_extracts_pushes_and_loads_without_building(
         "post",
         lambda _, body: json.dumps({"results": [{} for _ in json.loads(body)["queries"]]}).encode(),
     )
+
+
+def test_daily_with_an_epss_gap_still_loads_then_fails(
+    aws: None, daily_sources: None, tmp_path: Path
+) -> None:
+    yesterday = str(datetime.now(UTC).date() - timedelta(days=1))
+
+    with pytest.raises(SystemExit) as stop:
+        run(tmp_path / "data", "daily", "--from", yesterday)
+
+    assert stop.value.code == 1
+    assert len(cloud_rows("bronze.kev_snapshot")) == 1
+    assert len(cloud_rows("bronze.cve_change")) == 1
+
+
+def test_daily_loads_nothing_if_the_push_fails(
+    aws: None, daily_sources: None, tmp_path: Path
+) -> None:
+    data = tmp_path / "data"
+    conflicting_raw_file(data)
+    today = str(datetime.now(UTC).date())
+
+    with pytest.raises(RemoteConflictError):
+        run(data, "daily", "--from", today)
+
+    nothing_is_loaded()
+
+
+def test_daily_extracts_pushes_and_loads_without_building(
+    aws: None, daily_sources: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     today = str(datetime.now(UTC).date())  # no file yet, and that is not an error
 
     run(tmp_path / "data", "daily", "--from", today)
@@ -256,6 +294,19 @@ def test_the_same_raw_files_give_the_same_rows_on_both_lakes(aws: None, tmp_path
 def test_commands_that_are_not_on_aws_yet_say_so(command: list[str], tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="not available on aws yet"):
         run(tmp_path, *command)
+
+
+def test_a_command_added_later_is_refused_on_aws_until_allowed() -> None:
+    with pytest.raises(SystemExit, match="publish: not available on aws yet"):
+        cli._check_aws(argparse.Namespace(command="publish"))
+
+
+def test_check_sources_is_allowed_on_aws_without_a_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VULNLAKE_BUCKET", raising=False)
+
+    cli._check_aws(argparse.Namespace(command="check-sources"))
 
 
 @pytest.mark.parametrize("command", [["load"], ["daily"], ["extract", "kev"]])

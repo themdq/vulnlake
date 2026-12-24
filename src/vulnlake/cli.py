@@ -106,7 +106,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 def _check_aws(args: argparse.Namespace) -> None:
     """Stop early, before anything is fetched or written."""
-    if args.command in ("build", "backtest", "worklist", "as-of", "dbt"):
+    # A list of what works, so that a command added later is refused until it is listed.
+    if args.command not in ("extract", "load", "daily", "check-sources"):
         sys.exit(f"{args.command}: not available on aws yet")
     if args.command in ("extract", "load", "daily") and not os.environ.get("VULNLAKE_BUCKET"):
         sys.exit("--lake aws: set VULNLAKE_BUCKET to the name of the bucket")
