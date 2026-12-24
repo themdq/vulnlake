@@ -293,6 +293,8 @@ def _check_sources(_: argparse.Namespace) -> None:
 
 def _load(args: argparse.Namespace) -> None:
     _pull(args)
+    # A failed push stops here: nothing is loaded before its raw file is in S3.
+    _push(args)
     _load_bronze(args)
 
 

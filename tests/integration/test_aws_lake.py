@@ -28,7 +28,7 @@ from vulnlake.extract import cve, kev
 from vulnlake.lake import catalog as lake_catalog
 from vulnlake.lake.catalog import glue_catalog, local_catalog
 from vulnlake.manifest import MANIFEST_SUFFIX
-from vulnlake.remote_raw import RemoteRaw
+from vulnlake.remote_raw import RemoteConflictError, RemoteRaw
 
 TABLES = (
     "ops.manifest",
@@ -151,6 +151,31 @@ def test_a_crash_between_push_and_load_is_recovered_on_another_machine(
     with glue_catalog(BUCKET, REGION) as catalog:
         location = catalog.load_table("bronze.kev_snapshot").location()
     assert location == f"s3://{BUCKET}/warehouse/bronze/kev_snapshot"
+
+
+def test_load_pushes_raw_files_before_it_loads_them(aws: None, tmp_path: Path) -> None:
+    save_kev(tmp_path / "data", NOON, [item("CVE-1-1")])
+
+    run(tmp_path / "data", "load")
+
+    (raw, sidecar) = uploaded()
+    assert sidecar == raw + MANIFEST_SUFFIX
+    assert len(cloud_rows("bronze.kev_snapshot")) == 1
+
+
+def test_load_loads_nothing_if_the_push_fails(aws: None, tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    save_kev(data, NOON, [item("CVE-1-1")])
+    (raw,) = (data / "raw").rglob("kev.json")
+    key = f"raw/{raw.relative_to(data / 'raw').as_posix()}"
+    boto3.client("s3").put_object(Bucket=BUCKET, Key=key, Body=b"other")
+
+    with pytest.raises(RemoteConflictError):
+        run(data, "load")
+
+    with glue_catalog(BUCKET, REGION) as catalog:
+        assert not catalog.table_exists("bronze.kev_snapshot")
+        assert not catalog.table_exists("ops.manifest")
 
 
 def test_a_missing_epss_day_fails_but_what_arrived_is_pushed(
