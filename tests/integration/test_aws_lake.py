@@ -1,0 +1,243 @@
+"""`--lake aws` against moto: S3 and Glue, with Iceberg files written by PyArrow.
+
+PyArrow does not use boto3, so moto runs as a local server rather than patching boto3.
+"""
+
+import gzip
+import json
+import urllib.request
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import boto3
+import pytest
+from moto.server import ThreadedMotoServer
+from pyiceberg import catalog as pyiceberg_catalog
+from pyiceberg.catalog import Catalog
+from pyiceberg.catalog.glue import GlueCatalog
+
+from tests.aws import BUCKET, REGION, fake_credentials
+from tests.git_upstream import GitUpstream
+from tests.integration.test_daily import commit_catalog, commit_record
+from tests.integration.test_worklist import ADVISORIES, save_matches, save_snapshot
+from tests.lake import cve_record, item, save_cve_changes, save_epss, save_kev
+from vulnlake import cli, http
+from vulnlake.extract import cve, kev
+from vulnlake.lake import catalog as lake_catalog
+from vulnlake.lake.catalog import glue_catalog, local_catalog
+from vulnlake.manifest import MANIFEST_SUFFIX
+from vulnlake.remote_raw import RemoteRaw
+
+TABLES = (
+    "ops.manifest",
+    "bronze.kev_snapshot",
+    "bronze.epss_daily",
+    "bronze.cve_change",
+    "bronze.asset_component",
+    "bronze.osv_match",
+)
+NOON = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+
+@pytest.fixture
+def aws(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """A bucket and the Glue databases, set up as infra/ does it."""
+    fake_credentials(monkeypatch, tmp_path)
+    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        url = f"http://{host}:{port}"
+        urllib.request.urlopen(urllib.request.Request(f"{url}/moto-api/reset", method="POST"))
+        monkeypatch.setenv("AWS_ENDPOINT_URL", url)
+        monkeypatch.setenv("VULNLAKE_BUCKET", BUCKET)
+
+        def load_catalog(name: str, **properties: Any) -> Catalog:
+            if properties["type"] == "glue":  # PyArrow has its own S3 client
+                properties |= {"s3.endpoint": url, "s3.force-virtual-addressing": "false"}
+            return pyiceberg_catalog.load_catalog(name, **properties)
+
+        monkeypatch.setattr(lake_catalog, "load_catalog", load_catalog)
+
+        boto3.client("s3").create_bucket(Bucket=BUCKET)
+        glue = boto3.client("glue")
+        for name in ("ops", "bronze", "silver", "gold"):
+            location = f"s3://{BUCKET}/warehouse/{name}"
+            glue.create_database(DatabaseInput={"Name": name, "LocationUri": location})
+
+        def denied(*_: object) -> None:
+            raise AssertionError("the pipeline role may not create a Glue database")
+
+        monkeypatch.setattr(GlueCatalog, "create_namespace", denied)
+        yield
+    finally:
+        server.stop()
+
+
+def run(data: Path, *command: str, lake: str = "aws") -> None:
+    cli.main(["--data-dir", str(data), "--lake", lake, *command])
+
+
+def rows(catalog: Catalog, table: str) -> list[str]:
+    return sorted(map(repr, catalog.load_table(table).scan().to_arrow().to_pylist()))
+
+
+def cloud_rows(table: str) -> list[str]:
+    with glue_catalog(BUCKET, REGION) as catalog:
+        return rows(catalog, table)
+
+
+def raw_files(data: Path) -> list[str]:
+    """Raw files on this machine, without their sidecars."""
+    return sorted(
+        path.name
+        for path in (data / "raw").rglob("*")
+        if path.is_file() and not path.name.endswith(MANIFEST_SUFFIX)
+    )
+
+
+def uploaded() -> list[str]:
+    found = boto3.client("s3").list_objects_v2(Bucket=BUCKET, Prefix="raw/")
+    return [object_["Key"] for object_ in found.get("Contents", [])]
+
+
+@pytest.fixture
+def kev_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitUpstream:
+    upstream = GitUpstream(tmp_path / "kev")
+    monkeypatch.setattr(kev, "URL", upstream.url)
+    return upstream
+
+
+def test_a_second_machine_continues_where_the_first_stopped(
+    aws: None,
+    kev_upstream: GitUpstream,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    commit_catalog(kev_upstream, ["CVE-2026-0001"])
+    run(first, "extract", "kev")
+    run(first, "load")
+    capsys.readouterr()
+
+    commit_catalog(kev_upstream, ["CVE-2026-0001", "CVE-2026-0002"])
+    run(second, "extract", "kev")
+    run(second, "load")
+
+    output = capsys.readouterr().out
+    assert "kev: 1 new files" in output
+    assert "kev: loaded 1 files, 2 rows" in output
+    assert len(raw_files(second)) == 1, "the old raw file is not downloaded"
+    assert len(cloud_rows("bronze.kev_snapshot")) == 3
+    assert not (second / "lake.duckdb").exists()
+    assert not (second / "warehouse").exists()
+
+
+def test_a_crash_between_push_and_load_is_recovered_on_another_machine(
+    aws: None,
+    kev_upstream: GitUpstream,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    commit_catalog(kev_upstream, ["CVE-2026-0001"])
+    run(tmp_path / "first", "extract", "kev")  # and the machine is gone before the load
+
+    run(tmp_path / "second", "load")
+
+    assert "kev: loaded 1 files, 1 rows" in capsys.readouterr().out
+    assert len(cloud_rows("bronze.kev_snapshot")) == 1
+    with glue_catalog(BUCKET, REGION) as catalog:
+        location = catalog.load_table("bronze.kev_snapshot").location()
+    assert location == f"s3://{BUCKET}/warehouse/bronze/kev_snapshot"
+
+
+def test_a_missing_epss_day_fails_but_what_arrived_is_pushed(
+    aws: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+
+    def get(url: str) -> bytes | None:
+        return gzip.compress(b"cve,epss\nCVE-1-1,0") if str(yesterday) in url else None
+
+    monkeypatch.setattr(http, "get", get)
+    before = str(yesterday - timedelta(days=1))
+
+    with pytest.raises(SystemExit):
+        run(tmp_path / "data", "extract", "epss", "--from", before)
+
+    assert len(uploaded()) == 2
+
+
+def test_daily_extracts_pushes_and_loads_without_building(
+    aws: None,
+    kev_upstream: GitUpstream,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cve_list = GitUpstream(tmp_path / "cves")
+    commit_catalog(kev_upstream, ["CVE-2026-0001"])
+    commit_record(cve_list, "CVE-2026-0001", "2026-12-01T00:00:00Z")
+    monkeypatch.setattr(cve, "URL", cve_list.url)
+    monkeypatch.setattr(http, "get", lambda _: None)
+    monkeypatch.setattr(
+        http,
+        "post",
+        lambda _, body: json.dumps({"results": [{} for _ in json.loads(body)["queries"]]}).encode(),
+    )
+    today = str(datetime.now(UTC).date())  # no file yet, and that is not an error
+
+    run(tmp_path / "data", "daily", "--from", today)
+
+    output = capsys.readouterr().out
+    assert output.count("raw: pulled") == 1
+    assert output.count("raw: pushed 4 files") == 1
+    assert output.count("cve: loaded 1 files, 1 rows") == 1
+    assert "dbt" not in output
+    assert not (tmp_path / "data" / "lake.duckdb").exists()
+
+
+def test_the_same_raw_files_give_the_same_rows_on_both_lakes(aws: None, tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    save_kev(data, NOON, [item("CVE-1-1")])
+    save_epss(data, NOON, {"CVE-1-1": 0.2, "CVE-1-2": 0.01})
+    save_cve_changes(data, [(NOON, cve_record("CVE-1-1", 5.0, "active"))])
+    assets = [{"id": "web", "is_exposed": True, "lockfile": "pillow==10.0.0"}]
+    save_snapshot(data, "inventory", NOON, json.dumps({"assets": assets}).encode())
+    save_matches(data, NOON, ADVISORIES)
+    run(data, "load", lake="local")
+    RemoteRaw(BUCKET).push(data / "raw")
+    run(tmp_path / "hosted", "load")
+
+    with local_catalog(data) as local:
+        for table in TABLES:
+            expected = rows(local, table)
+            assert expected, f"{table} is not covered"
+            assert cloud_rows(table) == expected, table
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["build"],
+        ["backtest", "--no-fetch"],
+        ["worklist", "web"],
+        ["as-of", "2026-09-01", "CVE-2023-20867"],
+        ["dbt", "build"],
+    ],
+)
+def test_commands_that_are_not_on_aws_yet_say_so(command: list[str], tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="not available on aws yet"):
+        run(tmp_path, *command)
+
+
+@pytest.mark.parametrize("command", [["load"], ["daily"], ["extract", "kev"]])
+def test_aws_needs_a_bucket(
+    command: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VULNLAKE_BUCKET", raising=False)
+
+    with pytest.raises(SystemExit, match="set VULNLAKE_BUCKET"):
+        run(tmp_path, *command)

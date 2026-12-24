@@ -24,6 +24,9 @@ from vulnlake.lake.tables import (
 from vulnlake.manifest import ManifestEntry, read_entries, select_current
 from vulnlake.parse import cve, epss, inventory, kev, osv
 
+type Fetch = Callable[[ManifestEntry], None]
+"""Brings an entry's raw file to the raw root, if it is not there."""
+
 
 @dataclass(frozen=True)
 class LoadResult:
@@ -93,27 +96,27 @@ _OSV = _Source(
 )
 
 
-def load_kev(catalog: Catalog, raw_root: Path) -> LoadResult:
-    return _load(catalog, raw_root, _KEV)
+def load_kev(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
+    return _load(catalog, raw_root, _KEV, fetch)
 
 
-def load_epss(catalog: Catalog, raw_root: Path) -> LoadResult:
-    return _load(catalog, raw_root, _EPSS)
+def load_epss(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
+    return _load(catalog, raw_root, _EPSS, fetch)
 
 
-def load_cve(catalog: Catalog, raw_root: Path) -> LoadResult:
-    return _load(catalog, raw_root, _CVE)
+def load_cve(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
+    return _load(catalog, raw_root, _CVE, fetch)
 
 
-def load_inventory(catalog: Catalog, raw_root: Path) -> LoadResult:
-    return _load(catalog, raw_root, _INVENTORY)
+def load_inventory(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
+    return _load(catalog, raw_root, _INVENTORY, fetch)
 
 
-def load_osv(catalog: Catalog, raw_root: Path) -> LoadResult:
-    return _load(catalog, raw_root, _OSV)
+def load_osv(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
+    return _load(catalog, raw_root, _OSV, fetch)
 
 
-def _load(catalog: Catalog, raw_root: Path, source: _Source) -> LoadResult:
+def _load(catalog: Catalog, raw_root: Path, source: _Source, fetch: Fetch | None) -> LoadResult:
     manifest = MANIFEST.ensure(catalog)
     bronze = source.table.ensure(catalog)
     entries = read_entries(raw_root, source.name)
@@ -126,6 +129,9 @@ def _load(catalog: Catalog, raw_root: Path, source: _Source) -> LoadResult:
     for _, group in groupby(pending, key=source.batch):
         batch = list(group)
         to_load = [entry for entry in batch if entry in current]
+        if fetch:
+            for entry in to_load:
+                fetch(entry)
         tables = [source.parse(_read_raw(raw_root, entry), entry) for entry in to_load]
         if tables:
             keys = [source.key(entry) for entry in to_load]

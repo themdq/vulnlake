@@ -24,7 +24,10 @@ class TableDefinition:
         """Open the table, creating it on first use."""
         if catalog.table_exists(self.name):
             return catalog.load_table(self.name)
-        catalog.create_namespace_if_not_exists(self.name.split(".")[0])
+        namespace = self.name.split(".")[0]
+        # Checked first: on AWS the databases exist and the pipeline may not create one.
+        if not catalog.namespace_exists(namespace):
+            catalog.create_namespace(namespace)
         with catalog.create_table_transaction(self.name, schema=self.schema) as transaction:
             if self.partition_by_month:
                 with transaction.update_spec() as spec:

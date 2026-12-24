@@ -3,20 +3,26 @@
 import argparse
 import json
 import logging
+import os
 import re
 import sys
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from vulnlake import backtest, dbt, extract_parquet, http, source_check, worklist
 from vulnlake.extract import cve, epss, inventory, kev, osv
-from vulnlake.lake.catalog import local_catalog
+from vulnlake.lake.catalog import glue_catalog, local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
 from vulnlake.lake.load import load_cve, load_epss, load_inventory, load_kev, load_osv
 from vulnlake.manifest import ManifestEntry
 from vulnlake.parse.inventory import components, purl
+
+if TYPE_CHECKING:
+    from vulnlake.remote_raw import RemoteRaw
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -28,23 +34,30 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--data-dir", type=Path, default=Path("data"), help="local lake folder (default: data)"
     )
+    parser.add_argument(
+        "--lake",
+        choices=("local", "aws"),
+        default="local",
+        help="where the lake is (default: local; aws needs VULNLAKE_BUCKET)",
+    )
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
     extract = commands.add_parser("extract", help="fetch new raw files from a source")
     sources = extract.add_subparsers(dest="source", required=True, metavar="source")
+    extract.set_defaults(run=_extract)
     sources.add_parser("kev", help="every version of the CISA KEV catalog").set_defaults(
-        run=_extract_kev
+        extractor=_extract_kev
     )
     sources.add_parser(
         "cve", help="every CVE record change since 2026-06-14 (first run: about 1 GB)"
-    ).set_defaults(run=_extract_cve)
+    ).set_defaults(extractor=_extract_cve)
     epss_parser = sources.add_parser("epss", help="daily EPSS files")
     _add_from(epss_parser)
-    epss_parser.set_defaults(run=_extract_epss)
+    epss_parser.set_defaults(extractor=_extract_epss)
 
     sources.add_parser(
         "osv", help="the assets in config/assets.yml, and the advisories that match them"
-    ).set_defaults(run=_extract_osv)
+    ).set_defaults(extractor=_extract_osv)
 
     load = commands.add_parser("load", help="load new raw files into bronze")
     load.set_defaults(run=_load)
@@ -86,7 +99,48 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    if args.lake == "aws":
+        _check_aws(args)
     args.run(args)
+
+
+def _check_aws(args: argparse.Namespace) -> None:
+    """Stop early, before anything is fetched or written."""
+    if args.command in ("build", "backtest", "worklist", "as-of", "dbt"):
+        sys.exit(f"{args.command}: not available on aws yet")
+    if args.command in ("extract", "load", "daily") and not os.environ.get("VULNLAKE_BUCKET"):
+        sys.exit("--lake aws: set VULNLAKE_BUCKET to the name of the bucket")
+
+
+def _region() -> str:
+    return os.environ.get("AWS_REGION") or "us-east-1"
+
+
+def _remote() -> RemoteRaw:
+    # Imported here so that a local lake needs nothing from the `aws` dependency group.
+    import boto3
+
+    from vulnlake.remote_raw import RemoteRaw
+
+    return RemoteRaw(os.environ["VULNLAKE_BUCKET"], boto3.client("s3", region_name=_region()))
+
+
+def _pull(args: argparse.Namespace) -> None:
+    if args.lake == "aws":
+        print(f"raw: pulled {_remote().pull_manifests(args.data_dir / 'raw')} manifests")
+
+
+def _push(args: argparse.Namespace) -> None:
+    if args.lake == "aws":
+        print(f"raw: pushed {_remote().push(args.data_dir / 'raw')} files")
+
+
+def _extract(args: argparse.Namespace) -> None:
+    _pull(args)
+    try:
+        args.extractor(args)
+    finally:
+        _push(args)
 
 
 def _add_from(parser: argparse.ArgumentParser) -> None:
@@ -156,15 +210,22 @@ def _extract_osv(args: argparse.Namespace) -> None:
 
 
 def _daily(args: argparse.Namespace) -> None:
-    _extract_kev(args)
-    _extract_cve(args)
-    _extract_osv(args)
+    _pull(args)
+    extracted = False
     try:
+        _extract_kev(args)
+        _extract_cve(args)
+        _extract_osv(args)
+        extracted = True
         _extract_epss(args)
     finally:
+        # A failed push stops here: nothing is loaded before its raw file is in S3.
+        _push(args)
         # A missing EPSS day still fails the run, but not before the rest is usable.
-        _load(args)
-        _build(args)
+        if extracted:
+            _load_bronze(args)
+            if args.lake == "local":
+                _build(args)
 
 
 def _yesterday() -> date:
@@ -231,8 +292,19 @@ def _check_sources(_: argparse.Namespace) -> None:
 
 
 def _load(args: argparse.Namespace) -> None:
+    _pull(args)
+    _load_bronze(args)
+
+
+def _load_bronze(args: argparse.Namespace) -> None:
     raw_root = args.data_dir / "raw"
-    with local_catalog(args.data_dir) as catalog:
+    aws = args.lake == "aws"
+    fetch = partial(_remote().fetch, raw_root) if aws else None
+    with (
+        glue_catalog(os.environ["VULNLAKE_BUCKET"], _region())
+        if aws
+        else local_catalog(args.data_dir)
+    ) as catalog:
         for source, load in (
             ("kev", load_kev),
             ("cve", load_cve),
@@ -240,6 +312,7 @@ def _load(args: argparse.Namespace) -> None:
             ("inventory", load_inventory),
             ("osv", load_osv),
         ):
-            result = load(catalog, raw_root)
+            result = load(catalog, raw_root, fetch=fetch)
             print(f"{source}: loaded {result.files} files, {result.rows} rows")
-        refresh_views(catalog, args.data_dir / "lake.duckdb")
+        if not aws:
+            refresh_views(catalog, args.data_dir / "lake.duckdb")

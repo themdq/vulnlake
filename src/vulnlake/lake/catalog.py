@@ -1,4 +1,4 @@
-"""Where the Iceberg catalog lives. AWS Glue joins here in Milestone 4."""
+"""Where the Iceberg catalog lives: SQLite on this machine, or AWS Glue."""
 
 from pathlib import Path
 
@@ -14,4 +14,11 @@ def local_catalog(data_dir: Path) -> Catalog:
         type="sql",
         uri=f"sqlite:///{warehouse / 'catalog.db'}",
         warehouse=warehouse.as_uri(),
+    )
+
+
+def glue_catalog(bucket: str, region: str) -> Catalog:
+    """The Glue catalog of one region. Tables land in `warehouse/<database>/<table>`."""
+    return load_catalog(
+        "aws", type="glue", warehouse=f"s3://{bucket}/warehouse", **{"client.region": region}
     )
