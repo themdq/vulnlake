@@ -8,3 +8,11 @@ sources:
         description: One CVE per EPSS score date.
       - name: cve_change
         description: One CVE record change per CVE List commit.
+      - name: asset_component
+        description: One package per asset and inventory snapshot.
+      - name: osv_match
+        description: One package, advisory and CVE per OSV snapshot.
+  - name: ops
+    tables:
+      - name: manifest
+        description: One row per fetched file.

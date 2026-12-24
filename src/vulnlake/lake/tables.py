@@ -111,3 +111,35 @@ CVE_CHANGE = TableDefinition(
         ]
     ),
 )
+
+ASSET_COMPONENT = TableDefinition(
+    name="bronze.asset_component",
+    schema=pa.schema(
+        [
+            _required("source_version", pa.string()),
+            _required("known_at", TIMESTAMP),
+            _required("asset_id", pa.string()),
+            _required("is_exposed", pa.bool_()),
+            _required("purl", pa.string()),
+            _required("package", pa.string()),
+            _required("version", pa.string()),
+            _required("run_id", pa.string()),
+        ]
+    ),
+)
+
+OSV_MATCH = TableDefinition(
+    name="bronze.osv_match",
+    schema=pa.schema(
+        [
+            _required("source_version", pa.string()),
+            _required("known_at", TIMESTAMP),
+            _required("purl", pa.string()),
+            _required("osv_id", pa.string()),
+            pa.field("cve_id", pa.string()),  # a few advisories have no CVE
+            pa.field("summary", pa.string()),
+            pa.field("fixed_in", pa.list_(pa.string())),
+            _required("run_id", pa.string()),
+        ]
+    ),
+)

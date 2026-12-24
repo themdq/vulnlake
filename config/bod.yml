@@ -1,0 +1,14 @@
+# How remediation deadlines are worked out. See docs/adr/0008-bod-26-04-deadlines.md.
+# This is our reading of the directive, not compliance advice.
+table:
+  # Unchanged copy, under the licence next to it. A new version is a new file and hash.
+  path: config/bod/cisa_bod_26_04_1_0_0.json
+  sha256: 7ca1bcf951d6dba92ed1ff72a5eff2de8aa666939a0bea9c7ca506b973b474ea
+  source: https://github.com/CERTCC/SSVC/blob/d65fa668eb51c63a090b2b2c4dfa975338b2475a/data/json/decision_tables/cisa/cisa_bod_26_04_1_0_0.json
+# The directive does not say what to do without an SSVC assessment. Such rows are always
+# marked ssvc_assumed.
+missing_ssvc:
+  in_kev: worst
+  not_in_kev: best
+# Calendar days for each outcome. FSU, fix on system upgrade, has no date.
+days: {FSU: null, 60D: 60, 14D: 14, 3D: 3, 3DF: 3}

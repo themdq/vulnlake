@@ -8,4 +8,6 @@ Status: accepted, 2026-12-24
 
 **Why.** On 2026-12-24 OSV matched 24 of its 148 packages, enough to need prioritizing. OSV already handles version ranges, which are easy to get wrong. Neither project question needs NVD.
 
+**OSV history starts with us.** OSV has no public history of matches, so a match is known from our first fetch, 2026-12-24. Snapshots are saved only when something changes. The backtest does not use OSV.
+
 **Trade-offs.** It is an example, not a system we run, and the README must say so. Advisories without a CVE ID cannot be joined to KEV, EPSS or SSVC, so they are counted and listed separately.

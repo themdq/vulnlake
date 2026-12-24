@@ -45,5 +45,6 @@ def test_load_reports_files_and_rows(tmp_path: Path, capsys: pytest.CaptureFixtu
     cli.main(["--data-dir", str(tmp_path), "load"])
 
     assert capsys.readouterr().out == "".join(
-        f"{source}: loaded 0 files, 0 rows\n" for source in ("kev", "cve", "epss")
+        f"{source}: loaded 0 files, 0 rows\n"
+        for source in ("kev", "cve", "epss", "inventory", "osv")
     )

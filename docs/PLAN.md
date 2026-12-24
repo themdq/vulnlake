@@ -102,6 +102,8 @@ Built on 2026-12-24. Every local acceptance check below passed on live data. The
   - Built on 2026-12-24. A clean clone rebuilt everything from the internet in about 9 minutes and wrote byte-identical result files. The preliminary result is in `docs/backtest/README.md`. The final number still needs listings from 2026-12-25 on.
 - **4. Terraform, bronze on AWS, Athena, hosted daily run (12 h, weeks 7 to 9).** Start by running dbt-athena on 3.14 against one real table. GitHub OIDC, a $5 budget alert. Done: applies on a clean account, and Athena and DuckDB agree on row counts and the backtest number.
 - **5. OSV match, signal, deadlines (8 h, weeks 9 to 10).** Match the Superset lockfile through OSV's API instead of writing our own version logic, and merge duplicate advisories by CVE. Done: the list can be worked through in a day.
+  - Built on 2026-12-24, before Milestone 4, because it needs no AWS. 127 CVEs in 24 packages become 24 ordered upgrades, 1 overdue. All 127 deadlines matched a separate calculation from the raw files. Example: `docs/worklist-superset.md`.
+  - `gold.cve_signal` covers only CVEs matched to an asset. Every CVE on every day would be about 75 million rows that nothing reads.
 - **6. Airflow, dashboard, README, final number (8 h, weeks 11 to 12).** Done: 7 unattended days, a real cost table, and the post-freeze result published.
 - Milestones 1 to 6 total 72 h of about 84 h, which leaves 12 h of slack.
 - **7. Go API (optional, after week 12, not in the 72 h).**

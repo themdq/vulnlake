@@ -26,6 +26,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"body")
 
+    def do_POST(self) -> None:
+        self.server.requests += 1
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(self.server.script.pop(0))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, format: str, *args: object) -> None:
         pass
 
@@ -69,3 +77,11 @@ def test_other_client_errors_fail_without_a_retry(server: ScriptedServer) -> Non
     with pytest.raises(OSError, match="400"):
         get(server)
     assert server.requests == 1
+
+
+def test_post_sends_the_body_again_on_a_retry(server: ScriptedServer) -> None:
+    server.script = [503, 200]
+    url = f"http://127.0.0.1:{server.server_port}/"
+
+    assert http.post(url, b"question", attempts=3, first_wait=0) == b"question"
+    assert server.requests == 2

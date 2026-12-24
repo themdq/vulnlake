@@ -2,7 +2,6 @@
 
 import gzip
 import json
-from compression import zstd
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -10,68 +9,11 @@ from typing import Any
 import duckdb
 import pytest
 
+from tests.lake import cve_record, item, save_cve_changes, truncate_lake
 from vulnlake import cli, dbt
 from vulnlake.raw_store import RawStore
 
 START = datetime(2026, 12, 1, 18, tzinfo=UTC)
-
-
-def item(cve: str, **changes: Any) -> dict[str, Any]:
-    return {
-        "cveID": cve,
-        "vendorProject": "v",
-        "product": "p",
-        "vulnerabilityName": "n",
-        "dateAdded": "2026-12-01",
-        "shortDescription": "d",
-        "requiredAction": "a",
-        "dueDate": "2026-12-04",
-        "knownRansomwareCampaignUse": "Unknown",
-        "cwes": ["CWE-79"],
-    } | changes
-
-
-def cve_record(cve: str, score: float, exploitation: str | None = None) -> dict[str, Any]:
-    options = [{"Exploitation": exploitation}, {"Automatable": "no"}, {"Technical Impact": "total"}]
-    ssvc = {"other": {"type": "ssvc", "content": {"options": options}}}
-    return {
-        "cveMetadata": {"cveId": cve, "state": "PUBLISHED"},
-        "containers": {
-            "cna": {"metrics": [{"cvssV3_1": {"baseScore": score}}]},
-            "adp": [
-                {
-                    "providerMetadata": {"shortName": "CISA-ADP"},
-                    "metrics": [ssvc] if exploitation else [],
-                }
-            ],
-        },
-    }
-
-
-def save_cve_changes(data: Path, changes: list[tuple[datetime, dict[str, Any]]]) -> None:
-    lines = [
-        json.dumps(
-            {
-                "commit": f"c{n}",
-                "committed_at": when.isoformat(),
-                "path": "p",
-                "blob": f"b{n}",
-                "record": json.dumps(record),
-            }
-        )
-        for n, (when, record) in enumerate(changes)
-    ]
-    last = changes[-1][0]
-    RawStore(data / "raw").save(
-        source="cve",
-        source_version="c-last",
-        source_date=last.date(),
-        run_id="run-1",
-        filename="c-last.jsonl.zst",
-        content=zstd.compress("\n".join(lines).encode()),
-        known_at=last,
-        fetched_at=last,
-    )
 
 
 @pytest.fixture(scope="module")
@@ -228,23 +170,10 @@ def test_no_leak_deleting_everything_from_the_cutoff_on_changes_nothing(
     lake: Path, tmp_path: Path, days: int
 ) -> None:
     cutoff = START + timedelta(days=days)
-    truncate_bronze(lake, tmp_path / "lake.duckdb", cutoff)
-    dbt.run(tmp_path / "lake.duckdb", "run", artifacts=tmp_path)
+    truncate_lake(lake, tmp_path / "lake.duckdb", cutoff)
+    models = ("--select", "kev_history", "cve_history", "epss_daily")
+    dbt.run(tmp_path / "lake.duckdb", "run", *models, artifacts=tmp_path)
 
     expected = known_as_of(lake.parent, cutoff)
     assert expected
     assert known_as_of(tmp_path, cutoff) == expected
-
-
-def truncate_bronze(source: Path, target: Path, cutoff: datetime) -> None:
-    """A lake that holds only what was public before the cutoff."""
-    with duckdb.connect(str(target)) as connection:
-        connection.execute("install iceberg; load iceberg")
-        connection.execute(f"attach '{source}' as full_lake (read_only)")
-        connection.execute("create schema bronze")
-        for table in ("kev_snapshot", "epss_daily", "cve_change"):
-            connection.execute(
-                f"create table bronze.{table} as select * from full_lake.bronze.{table} "
-                "where known_at < ?",
-                [cutoff],
-            )

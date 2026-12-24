@@ -42,3 +42,18 @@
 {% macro day_before(day) -%}
     cast({{ day }} - interval '1' day as date)
 {%- endmacro %}
+
+{#- The first condition of the first matching tier, or null for the catch-all tier. -#}
+{% macro signal_reason() -%}
+    case
+        {%- for tier in var('rules').tiers %}
+        {%- for condition in tier['any'] if condition %}
+        {%- set parts = [] %}
+        {%- for name, value in condition.items() %}
+            {%- do parts.append(name if value is sameas true else name ~ ' ' ~ value) %}
+        {%- endfor %}
+        when {{ matches([condition]) }} then '{{ parts | join(", ") }}'
+        {%- endfor %}
+        {%- endfor %}
+    end
+{%- endmacro %}

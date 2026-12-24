@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+from vulnlake import bod
+
 RULES = Path("config/rules/v1.yml")
 
 
@@ -29,7 +31,8 @@ def run(
     variables: dict[str, Any] | None = None,
 ) -> str:
     """Run from the repository root. Returns dbt's output."""
-    values = {"rules": rules or load_rules()} | (variables or {})
+    values = {"rules": rules or load_rules(), "bod": bod.load().as_variable()}
+    values |= variables or {}
     command = [str(Path(sys.executable).with_name("dbt")), *args]
     command += ["--project-dir", "dbt", "--profiles-dir", "dbt"]
     command += ["--vars", json.dumps(values, default=str)]

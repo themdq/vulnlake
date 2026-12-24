@@ -11,6 +11,8 @@
         c.cvss_score,
         c.ssvc_exploitation,
         c.ssvc_automatable,
+        c.ssvc_technical_impact,
+        k.date_added as kev_date_added,
         coalesce(k.is_listed, false) as kev_listed,
         e.epss
     from {{ days }} as d

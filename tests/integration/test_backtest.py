@@ -122,7 +122,8 @@ def build_lake(folder: Path, cutoff: datetime = FOREVER) -> Path:
             kept = [row for row in rows if row["known_at"] < cutoff]
             connection.register("rows", pa.Table.from_pylist(kept, schema=definition.schema))
             connection.execute(f"create table {definition.name} as select * from rows")
-    dbt.run(folder / "lake.duckdb", "run", artifacts=folder)
+    models = ("--select", "+backtest_event", "+backtest_workload")
+    dbt.run(folder / "lake.duckdb", "run", *models, artifacts=folder)
     return folder / "lake.duckdb"
 
 

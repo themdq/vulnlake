@@ -1,0 +1,9 @@
+# The software to check. Swap in your own: a pinned requirements file per asset.
+#
+# Superset is a public example, not a system anyone here runs. The lockfile is an unchanged
+# copy of requirements/base.txt from the 6.0.0 tag (Apache License 2.0):
+# https://github.com/apache/superset/blob/6.0.0/requirements/base.txt
+assets:
+  - id: superset
+    is_exposed: true  # reachable from the internet
+    lockfile: inventory/superset-6.0.0.txt

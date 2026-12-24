@@ -14,3 +14,19 @@ models:
     columns:
       - name: flagged_count
         data_tests: [not_null]
+  - name: cve_signal
+    description: One row per day and CVE matched to any asset, with its tier and the reason.
+    columns:
+      - name: cve_id
+        data_tests: [not_null]
+      - name: tier
+        data_tests: [not_null]
+  - name: asset_deadline
+    description: >
+      One row per day, asset and CVE. Our reading of BOD 26-04, not compliance advice.
+    columns:
+      - name: bod_outcome
+        # Null would mean an SSVC value that the table does not have.
+        data_tests: [not_null]
+      - name: clock_start
+        data_tests: [not_null]

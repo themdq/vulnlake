@@ -12,9 +12,17 @@ from pyiceberg.catalog import Catalog
 from pyiceberg.expressions import In
 from pyiceberg.table import Table
 
-from vulnlake.lake.tables import CVE_CHANGE, EPSS_DAILY, KEV_SNAPSHOT, MANIFEST, TableDefinition
+from vulnlake.lake.tables import (
+    ASSET_COMPONENT,
+    CVE_CHANGE,
+    EPSS_DAILY,
+    KEV_SNAPSHOT,
+    MANIFEST,
+    OSV_MATCH,
+    TableDefinition,
+)
 from vulnlake.manifest import ManifestEntry, read_entries, select_current
-from vulnlake.parse import cve, epss, kev
+from vulnlake.parse import cve, epss, inventory, kev, osv
 
 
 @dataclass(frozen=True)
@@ -65,6 +73,26 @@ _CVE = _Source(
 )
 
 
+_INVENTORY = _Source(
+    name="inventory",
+    table=ASSET_COMPONENT,
+    parse=inventory.parse,
+    key_column="source_version",
+    key=lambda entry: entry.source_version,
+    batch=lambda entry: f"{entry.source_date:%Y-%m}",
+)
+
+
+_OSV = _Source(
+    name="osv",
+    table=OSV_MATCH,
+    parse=osv.parse,
+    key_column="source_version",
+    key=lambda entry: entry.source_version,
+    batch=lambda entry: f"{entry.source_date:%Y-%m}",
+)
+
+
 def load_kev(catalog: Catalog, raw_root: Path) -> LoadResult:
     return _load(catalog, raw_root, _KEV)
 
@@ -75,6 +103,14 @@ def load_epss(catalog: Catalog, raw_root: Path) -> LoadResult:
 
 def load_cve(catalog: Catalog, raw_root: Path) -> LoadResult:
     return _load(catalog, raw_root, _CVE)
+
+
+def load_inventory(catalog: Catalog, raw_root: Path) -> LoadResult:
+    return _load(catalog, raw_root, _INVENTORY)
+
+
+def load_osv(catalog: Catalog, raw_root: Path) -> LoadResult:
+    return _load(catalog, raw_root, _OSV)
 
 
 def _load(catalog: Catalog, raw_root: Path, source: _Source) -> LoadResult:
@@ -109,7 +145,8 @@ def _replace(table: Table, column: str, keys: list[Any], data: pa.Table) -> None
     with table.transaction() as transaction:
         if len(stale):
             transaction.delete(stale_rows)
-        transaction.append(data)
+        if len(data):  # DuckDB cannot read the file that an empty append leaves
+            transaction.append(data)
 
 
 def _read_raw(raw_root: Path, entry: ManifestEntry) -> bytes:

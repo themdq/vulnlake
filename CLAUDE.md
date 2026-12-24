@@ -3,7 +3,7 @@
 Answers two questions: which CVEs matter for a software inventory today, and what was publicly known about a CVE on a past date. The headline deliverable is a reproducible backtest against CISA KEV.
 
 - Plan and milestones: `docs/PLAN.md`. Decisions: `docs/adr/`.
-- Status: Milestones 1 to 3 are built and run locally on live data. Rules v1 are frozen. Next is Milestone 4, AWS: ask before any change there.
+- Status: Milestones 1 to 3 and 5 are built and run locally on live data. Rules v1 are frozen. Next is Milestone 4, AWS: ask before any change there.
 
 ## Ask first
 - Any git push.
@@ -19,6 +19,7 @@ Answers two questions: which CVEs matter for a software inventory today, and wha
 - Single steps: `uv run vulnlake extract kev`, `uv run vulnlake extract cve` (first run about 1.1 GB and 7 minutes), `uv run vulnlake extract epss --from 2026-06-01`, `uv run vulnlake load`
 - Backtest report in `docs/backtest/`: `uv run vulnlake backtest` (`--no-fetch` to skip the update)
 - What was public about a CVE before a date: `uv run vulnlake as-of 2026-09-01 CVE-2023-20867`
+- What to upgrade on an asset from `config/assets.yml`: `uv run vulnlake worklist superset`
 - Any dbt command, with the rules passed in: `uv run vulnlake dbt build`
 - Live schema check: `uv run vulnlake check-sources`
 

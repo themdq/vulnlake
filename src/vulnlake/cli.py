@@ -10,12 +10,13 @@ from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 
-from vulnlake import backtest, dbt, http, source_check
-from vulnlake.extract import cve, epss, kev
+from vulnlake import backtest, dbt, http, source_check, worklist
+from vulnlake.extract import cve, epss, inventory, kev, osv
 from vulnlake.lake.catalog import local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
-from vulnlake.lake.load import load_cve, load_epss, load_kev
+from vulnlake.lake.load import load_cve, load_epss, load_inventory, load_kev, load_osv
 from vulnlake.manifest import ManifestEntry
+from vulnlake.parse.inventory import components, purl
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -40,6 +41,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     epss_parser = sources.add_parser("epss", help="daily EPSS files")
     _add_from(epss_parser)
     epss_parser.set_defaults(run=_extract_epss)
+
+    sources.add_parser(
+        "osv", help="the assets in config/assets.yml, and the advisories that match them"
+    ).set_defaults(run=_extract_osv)
 
     load = commands.add_parser("load", help="load new raw files into bronze")
     load.set_defaults(run=_load)
@@ -67,6 +72,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     as_of.add_argument("date", type=date.fromisoformat, help="YYYY-MM-DD, from 2026-06-15")
     as_of.add_argument("cve_id", type=_cve_id)
     as_of.set_defaults(run=_as_of)
+
+    work = commands.add_parser("worklist", help="what to upgrade on one asset, in order")
+    work.add_argument("asset_id")
+    work.set_defaults(run=_worklist)
 
     run_dbt = commands.add_parser("dbt", help="run any dbt command with the frozen rules")
     run_dbt.add_argument("dbt_args", nargs=argparse.REMAINDER)
@@ -129,9 +138,24 @@ def _extract_epss(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def _extract_osv(args: argparse.Namespace) -> None:
+    now = datetime.now(UTC)
+    raw_root = args.data_dir / "raw"
+    _report("inventory", inventory.extract(inventory.CONFIG, raw_root, now))
+    purls = sorted(
+        {
+            purl(name, version)
+            for asset in inventory.read(inventory.CONFIG)
+            for name, version in components(asset["lockfile"])
+        }
+    )
+    _report("osv", osv.extract(purls, raw_root, now, get=http.get, post=http.post))
+
+
 def _daily(args: argparse.Namespace) -> None:
     _extract_kev(args)
     _extract_cve(args)
+    _extract_osv(args)
     try:
         _extract_epss(args)
     finally:
@@ -158,6 +182,15 @@ def _as_of(args: argparse.Namespace) -> None:
         variables={"as_of": f"{args.date} 00:00:00", "cve_id": args.cve_id},
     )
     print(json.dumps(json.loads(output[output.index("{") :])["show"], indent=2))
+
+
+def _worklist(args: argparse.Namespace) -> None:
+    tiers = [tier["name"] for tier in dbt.load_rules()["tiers"]]
+    try:
+        work = worklist.read(args.data_dir / "lake.duckdb", args.asset_id, tiers)
+    except LookupError as error:
+        sys.exit(str(error))
+    print(worklist.render(work, tiers))
 
 
 def _dbt(args: argparse.Namespace) -> None:
@@ -189,7 +222,13 @@ def _check_sources(_: argparse.Namespace) -> None:
 def _load(args: argparse.Namespace) -> None:
     raw_root = args.data_dir / "raw"
     with local_catalog(args.data_dir) as catalog:
-        for source, load in (("kev", load_kev), ("cve", load_cve), ("epss", load_epss)):
+        for source, load in (
+            ("kev", load_kev),
+            ("cve", load_cve),
+            ("epss", load_epss),
+            ("inventory", load_inventory),
+            ("osv", load_osv),
+        ):
             result = load(catalog, raw_root)
             print(f"{source}: loaded {result.files} files, {result.rows} rows")
         refresh_views(catalog, args.data_dir / "lake.duckdb")

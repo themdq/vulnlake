@@ -58,6 +58,11 @@ def test_daily_catches_up_after_three_missed_days(
     monkeypatch.setattr(kev, "URL", upstream.url)
     monkeypatch.setattr(cve, "URL", cve_list.url)
     monkeypatch.setattr(http, "get", get)
+
+    def post(url: str, body: bytes) -> bytes:
+        return json.dumps({"results": [{} for _ in json.loads(body)["queries"]]}).encode()
+
+    monkeypatch.setattr(http, "post", post)
     daily = ["--data-dir", str(tmp_path / "data"), "daily", "--from", str(published[0])]
 
     commit_catalog(upstream, ["CVE-2026-0001"])
