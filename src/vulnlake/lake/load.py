@@ -1,0 +1,129 @@
+"""Load raw files into bronze. Safe to rerun, and to resume after a crash."""
+
+import hashlib
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass
+from itertools import groupby
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+from pyiceberg.catalog import Catalog
+from pyiceberg.expressions import In
+from pyiceberg.table import Table
+
+from vulnlake.lake.tables import CVE_CHANGE, EPSS_DAILY, KEV_SNAPSHOT, MANIFEST, TableDefinition
+from vulnlake.manifest import ManifestEntry, read_entries, select_current
+from vulnlake.parse import cve, epss, kev
+
+
+@dataclass(frozen=True)
+class LoadResult:
+    files: int
+    rows: int
+
+
+@dataclass(frozen=True)
+class _Source:
+    name: str
+    table: TableDefinition
+    parse: Callable[[bytes, ManifestEntry], pa.Table]
+    key_column: str
+    """The bronze column that identifies which source file a row came from."""
+    key: Callable[[ManifestEntry], Any]
+    batch: Callable[[ManifestEntry], str]
+    """Files in the same batch are written in one commit."""
+
+
+_KEV = _Source(
+    name="kev",
+    table=KEV_SNAPSHOT,
+    parse=kev.parse,
+    key_column="commit_sha",
+    key=lambda entry: entry.source_version,
+    batch=lambda entry: f"{entry.source_date:%Y}",
+)
+
+
+_EPSS = _Source(
+    name="epss",
+    table=EPSS_DAILY,
+    parse=epss.parse,
+    key_column="score_date",
+    key=lambda entry: entry.source_date,
+    batch=lambda entry: f"{entry.source_date:%Y-%m}",
+)
+
+
+_CVE = _Source(
+    name="cve",
+    table=CVE_CHANGE,
+    parse=cve.parse,
+    key_column="source_version",
+    key=lambda entry: entry.source_version,
+    batch=lambda entry: f"{entry.source_date:%Y-%m}",
+)
+
+
+def load_kev(catalog: Catalog, raw_root: Path) -> LoadResult:
+    return _load(catalog, raw_root, _KEV)
+
+
+def load_epss(catalog: Catalog, raw_root: Path) -> LoadResult:
+    return _load(catalog, raw_root, _EPSS)
+
+
+def load_cve(catalog: Catalog, raw_root: Path) -> LoadResult:
+    return _load(catalog, raw_root, _CVE)
+
+
+def _load(catalog: Catalog, raw_root: Path, source: _Source) -> LoadResult:
+    manifest = MANIFEST.ensure(catalog)
+    bronze = source.table.ensure(catalog)
+    entries = read_entries(raw_root, source.name)
+    current = set(select_current(entries).values())
+    recorded = _recorded_paths(manifest, source.name)
+    pending = [entry for entry in entries if entry.path not in recorded]
+
+    files = rows = 0
+    pending.sort(key=lambda entry: (source.batch(entry), entry.source_date, entry.path))
+    for _, group in groupby(pending, key=source.batch):
+        batch = list(group)
+        to_load = [entry for entry in batch if entry in current]
+        tables = [source.parse(_read_raw(raw_root, entry), entry) for entry in to_load]
+        if tables:
+            keys = [source.key(entry) for entry in to_load]
+            _replace(bronze, source.key_column, keys, pa.concat_tables(tables))
+        # Recorded last: if this is lost, the next run replaces the same rows.
+        counts = {entry.path: len(table) for entry, table in zip(to_load, tables, strict=True)}
+        _record(manifest, batch, counts)
+        files += len(tables)
+        rows += sum(counts.values())
+    return LoadResult(files=files, rows=rows)
+
+
+def _replace(table: Table, column: str, keys: list[Any], data: pa.Table) -> None:
+    """Swap in new rows for these keys, in one commit."""
+    stale_rows = In(column, keys)  # type: ignore[call-arg, arg-type]  # stubs miss this form
+    stale = table.scan(row_filter=stale_rows, selected_fields=(column,), limit=1).to_arrow()
+    with table.transaction() as transaction:
+        if len(stale):
+            transaction.delete(stale_rows)
+        transaction.append(data)
+
+
+def _read_raw(raw_root: Path, entry: ManifestEntry) -> bytes:
+    content = (raw_root / entry.path).read_bytes()
+    if hashlib.sha256(content).hexdigest() != entry.sha256:
+        raise ValueError(f"{entry.path} does not match its recorded hash")
+    return content
+
+
+def _recorded_paths(manifest: Table, source: str) -> set[str]:
+    scan = manifest.scan(row_filter=f"source = '{source}'", selected_fields=("path",))
+    return set(scan.to_arrow()["path"].to_pylist())
+
+
+def _record(manifest: Table, entries: Iterable[ManifestEntry], counts: dict[str, int]) -> None:
+    rows = [asdict(entry) | {"row_count": counts.get(entry.path)} for entry in entries]
+    manifest.append(pa.Table.from_pylist(rows, schema=MANIFEST.schema))

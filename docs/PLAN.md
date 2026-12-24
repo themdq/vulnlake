@@ -46,7 +46,7 @@ The project started from an empty folder. The guiding choice is to **publish the
 - `ops.manifest`: one fetched file → `run_id, source, source_version`. Has `known_at, fetched_at, sha256, path, status, row_count`.
 - `bronze.kev_snapshot`: one CVE per KEV commit → `commit_sha, cve_id`. Has `known_at, date_added, due_date, ransomware_use, forensic_triage, extra_json, run_id`.
 - `bronze.epss_daily`: one CVE per day → `score_date, cve_id`. Has `epss, percentile, model_version, known_at, run_id`. Partitioned by month.
-- `bronze.cve_change`: one changed record per release → `cve_id, known_at`. Has `state, date_published, cvss_version, cvss_score, ssvc_exploitation, ssvc_automatable, ssvc_technical_impact, record_sha256, run_id`.
+- `bronze.cve_change`: one changed record per commit → `cve_id, known_at`. Has `state, date_published, cvss_version, cvss_score, ssvc_exploitation, ssvc_automatable, ssvc_technical_impact, record_sha256, run_id`.
 - `silver.kev_history` and `silver.cve_history`: one version of a CVE → `cve_id, valid_from`. Have `valid_to, is_current`; KEV adds `is_listed`, so a removal closes one row and opens another.
 - `silver.dim_cve`: one CVE → `cve_id`. The current rows of `cve_history`.
 - `silver.asset_component`: one package on one asset → `asset_id, purl, valid_from`. Has `version, is_exposed`.
@@ -60,9 +60,9 @@ BOD table: load `data/json/decision_tables/cisa/cisa_bod_26_04_1_0_0.json` from 
 
 ## How "as of date X" avoids leaks
 - One dbt macro, `as_of(table, cutoff)`, returns rows with `known_at < cutoff`. Backtest models may not read history any other way.
-- `known_at` is the commit time for KEV, the file's header timestamp for EPSS and the release publish time for CVE and SSVC. SSVC's own timestamp is stored but never used as a filter.
+- `known_at` is the commit time for KEV, the file's header timestamp for EPSS and the commit time for CVE and SSVC. SSVC's own timestamp is stored but never used as a filter.
 - The cutoff is 00:00 UTC on the earlier of `dateAdded` and the first commit that shows the entry. That is slightly strict, which errs against our own result.
-- CVE state is one full zip for 2026-06-14 plus the last delta of each day. The last minutes before midnight may be missing, so we rebuild a later date and compare it with that day's full zip.
+- CVE state comes from the CVE List's git history since 2026-06-14: the full list at the first commit, then every change with its commit time. The daily zips were tested first and miss late-evening changes (ADR 2).
 - **Leak test:** delete every row with `known_at >= cutoff`, rerun, and require identical results.
 - EPSS versions are never mixed. The window starts 2026-06-16, so every day-before score is v5.
 - The write-up says plainly that KEV listing is not first exploitation, and shows unpublished CVEs separately instead of dropping them.
@@ -83,6 +83,7 @@ BOD table: load `data/json/decision_tables/cisa/cisa_bod_26_04_1_0_0.json` from 
 - Go API: `duckdb-go` v2.20001.0, which bundles the same DuckDB 2.0.1. It needs cgo, so a C compiler. Your Go is 1.25.5 and the latest is 1.27.5, so upgrade before Milestone 7. I have not built the API.
 
 ## Milestone 1: KEV and EPSS, local (about 22 h, weeks 1 to 3)
+Built on 2026-12-24. Every local acceptance check below passed on live data. The CI run is pending the first push.
 - **1.1 Skeleton, 2 h.** Files: `pyproject.toml`, `.python-version`, `uv.lock`, `ci.yml`, `cli.py`. Tests: CLI smoke test. Accept: a clean install plus ruff, mypy and pytest pass on 3.14 in CI.
 - **1.2 Raw store and manifest, 3 h.** Files: `raw_store.py`, `manifest.py`. Tests: refuses to overwrite, rerun gets a new `run_id`, hash matches. Accept: two runs leave two files and one marked current.
 - **1.3 KEV history extractor, 3 h.** Files: `extract/kev.py`. Tests: invalid JSON is quarantined, a network failure leaves no partial file. Accept: all 368 commits up to `2907ab2` are recorded, 1 of them quarantined.
@@ -95,6 +96,8 @@ BOD table: load `data/json/decision_tables/cisa/cisa_bod_26_04_1_0_0.json` from 
 
 ## Later milestones (outline)
 - **2. CVE List, SSVC and `as_of`, local (12 h, weeks 4 to 5).** The first task is a 2-hour check that baseline plus deltas matches a later full zip. If it fails, use git history. Done: every KEV entry is in `dim_cve`, dbt build is green and the leak test passes.
+  - Built on 2026-12-24. The delta check failed, so git history is used (ADR 2). On live data the replay equals the current CVE List for all 453,790 records, every KEV entry is in `dim_cve`, and the leak test holds at 2026-09-15 across 391,581 CVEs.
+  - Research claims checked: 53 KEV additions in the window were unpublished the day before (confirmed). SSVC covers 91.7% of published 2026 CVEs, 23.7% of 2021. The window has 245 additions, not 242, when entries that CISA later removed or re-dated are counted.
 - **3. Backtest and preliminary write-up (10 h, weeks 6 to 7).** Freeze `rules/v1.yml` before running. Done: a clean clone gives the same number from one command.
 - **4. Terraform, bronze on AWS, Athena, hosted daily run (12 h, weeks 7 to 9).** Start by running dbt-athena on 3.14 against one real table. GitHub OIDC, a $5 budget alert. Done: applies on a clean account, and Athena and DuckDB agree on row counts and the backtest number.
 - **5. OSV match, signal, deadlines (8 h, weeks 9 to 10).** Match the Superset lockfile through OSV's API instead of writing our own version logic, and merge duplicate advisories by CVE. Done: the list can be worked through in a day.
@@ -114,7 +117,7 @@ BOD table: load `data/json/decision_tables/cisa/cisa_bod_26_04_1_0_0.json` from 
 - **Cross-engine:** the same row counts and headline number from DuckDB and Athena.
 
 ## Top risks
-- **CVE deltas have gaps.** Test first in Milestone 2; fall back to git history.
+- **CVE deltas have gaps.** Confirmed on 2026-12-24, so CVE history comes from git instead (ADR 2).
 - **A small sample gets over-read.** Always publish the interval and the workload beside the rate.
 - **Sources change shape.** Keep raw, allow new fields, alert, and never fail silently.
 - **EPSS has no explicit licence that I found.** Publish hashes and a download script, not the files. Attribute FIRST and Empirical Security.

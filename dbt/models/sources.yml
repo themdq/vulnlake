@@ -1,0 +1,10 @@
+sources:
+  - name: bronze
+    description: Written by Python from raw files. One row per source record, with lineage.
+    tables:
+      - name: kev_snapshot
+        description: One CVE per KEV catalog commit.
+      - name: epss_daily
+        description: One CVE per EPSS score date.
+      - name: cve_change
+        description: One CVE record change per CVE List commit.

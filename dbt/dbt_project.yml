@@ -1,0 +1,15 @@
+name: vulnlake
+version: "1.0.0"
+profile: vulnlake
+model-paths: [models]
+macro-paths: [macros]
+test-paths: [tests]
+analysis-paths: [analyses]
+target-path: target
+flags:
+  send_anonymous_usage_stats: false
+models:
+  vulnlake:
+    silver:
+      +schema: silver
+      +materialized: table

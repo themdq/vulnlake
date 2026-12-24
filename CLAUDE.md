@@ -3,7 +3,7 @@
 Answers two questions: which CVEs matter for a software inventory today, and what was publicly known about a CVE on a past date. The headline deliverable is a reproducible backtest against CISA KEV.
 
 - Plan and milestones: `docs/PLAN.md`. Decisions: `docs/adr/`.
-- Status: Milestone 1. Task 1.1 (skeleton) is built. Next is 1.2, the raw store and manifest.
+- Status: Milestones 1 and 2 are built and run locally on live data. Next is Milestone 3, the backtest. Commit `config/rules/v1.yml` before writing or running it.
 
 ## Ask first
 - Any git push.
@@ -15,15 +15,17 @@ Answers two questions: which CVEs matter for a software inventory today, and wha
 - Test: `uv run pytest`
 - Lint and format: `uv run ruff check .` and `uv run ruff format --check .`
 - Types: `uv run mypy` (checks `src` and `tests`)
+- Catch up on missed days (extract, load, dbt build): `uv run vulnlake daily`
+- Single steps: `uv run vulnlake extract kev`, `uv run vulnlake extract cve` (first run about 1.1 GB and 7 minutes), `uv run vulnlake extract epss --from 2026-06-01`, `uv run vulnlake load`
+- Models only: `uv run dbt build --project-dir dbt --profiles-dir dbt`
+- Live schema check: `uv run vulnlake check-sources`
 
-Not built yet (tasks 1.7 and 1.9):
-- Models: `uv run dbt build --project-dir dbt --profiles-dir dbt --target local`
-- Catch up on missed days: `uv run vulnlake daily`
+Local data lives in `data/` (git-ignored). `data/lake.duckdb` holds views over bronze and the dbt tables.
 
 ## Data rules
 - Never overwrite or edit raw files. A rerun gets a new `run_id`.
 - Every bronze row has `known_at` and `run_id`.
-- Backtest models read history only through the `as_of` macro. Never filter on `dateAdded`, a CVE's published date or SSVC's own timestamp instead.
+- Backtest models read history only through the `as_of` and `known_before` macros, and never select `valid_to` or `is_current`. Never filter on `dateAdded`, a CVE's published date or SSVC's own timestamp instead.
 - Never compare EPSS scores across `model_version`.
 - Missing SSVC is its own state. It never means "no exploitation".
 - Allow new source fields and warn about them. Fail on missing required fields. Quarantine invalid files and record them.

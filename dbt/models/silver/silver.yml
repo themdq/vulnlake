@@ -1,0 +1,46 @@
+models:
+  - name: kev_history
+    description: >
+      Every version of every KEV entry. History starts with CISA's first commit on
+      2025-01-27, so an earlier entry was public before its first valid_from.
+    columns:
+      - name: cve_id
+        data_tests: [not_null]
+      - name: valid_from
+        description: Commit time of the first catalog that showed this version.
+        data_tests: [not_null]
+      - name: valid_to
+        description: Commit time of the next version. Null for the current one.
+      - name: is_listed
+        description: False from the commit that removed the entry.
+        data_tests: [not_null]
+      - name: ransomware_use
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [Known, Unknown]
+  - name: epss_daily
+    description: One CVE per score date.
+  - name: cve_history
+    description: >
+      Every version of every CVE, counting only values this project uses. History starts at
+      the first commit on 2026-06-14, so earlier CVEs were public before their first
+      valid_from.
+    columns:
+      - name: cve_id
+        data_tests: [not_null]
+      - name: valid_from
+        description: Time of the commit that published this version.
+        data_tests: [not_null]
+      - name: state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [PUBLISHED, REJECTED]
+  - name: dim_cve
+    description: The current state of each CVE.
+    columns:
+      - name: cve_id
+        data_tests: [not_null, unique]
+      - name: ssvc_missing
+        description: CISA has not assessed it. This does not mean "no exploitation".

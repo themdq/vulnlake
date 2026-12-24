@@ -1,14 +1,151 @@
 """Command line entry point."""
 
 import argparse
+import logging
+import os
+import subprocess
+import sys
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
 from importlib.metadata import version
+from pathlib import Path
+
+from vulnlake import http, source_check
+from vulnlake.extract import cve, epss, kev
+from vulnlake.lake.catalog import local_catalog
+from vulnlake.lake.duckdb_views import refresh_views
+from vulnlake.lake.load import load_cve, load_epss, load_kev
+from vulnlake.manifest import ManifestEntry
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="vulnlake",
         description="Which CVEs matter today, and what was known about them on a past date.",
     )
     parser.add_argument("--version", action="version", version=f"vulnlake {version('vulnlake')}")
-    parser.parse_args()
-    parser.error("no command given")
+    parser.add_argument(
+        "--data-dir", type=Path, default=Path("data"), help="local lake folder (default: data)"
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+
+    extract = commands.add_parser("extract", help="fetch new raw files from a source")
+    sources = extract.add_subparsers(dest="source", required=True, metavar="source")
+    sources.add_parser("kev", help="every version of the CISA KEV catalog").set_defaults(
+        run=_extract_kev
+    )
+    sources.add_parser(
+        "cve", help="every CVE record change since 2026-06-14 (first run: about 1 GB)"
+    ).set_defaults(run=_extract_cve)
+    epss_parser = sources.add_parser("epss", help="daily EPSS files")
+    _add_from(epss_parser)
+    epss_parser.set_defaults(run=_extract_epss)
+
+    load = commands.add_parser("load", help="load new raw files into bronze")
+    load.set_defaults(run=_load)
+
+    daily = commands.add_parser(
+        "daily", help="extract, load and build everything missed since the last run"
+    )
+    _add_from(daily)
+    daily.set_defaults(run=_daily)
+
+    check = commands.add_parser(
+        "check-sources", help="fail if a live source has changed shape; saves nothing"
+    )
+    check.set_defaults(run=_check_sources)
+
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    args.run(args)
+
+
+def _add_from(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--from",
+        dest="first",
+        type=date.fromisoformat,
+        default=date(2026, 6, 1),
+        help="first EPSS score date (default: 2026-06-01; the data starts 2021-04-14)",
+    )
+
+
+def _extract_kev(args: argparse.Namespace) -> None:
+    entries = kev.extract(
+        url=kev.URL,
+        raw_root=args.data_dir / "raw",
+        cache=args.data_dir / "cache" / "kev-data.git",
+        fetched_at=datetime.now(UTC),
+    )
+    _report("kev", entries)
+
+
+def _report(source: str, entries: Sequence[ManifestEntry]) -> None:
+    quarantined = sum(entry.status == "quarantined" for entry in entries)
+    print(f"{source}: {len(entries)} new files, {quarantined} quarantined")
+
+
+def _extract_cve(args: argparse.Namespace) -> None:
+    entries = cve.extract(
+        url=cve.URL,
+        raw_root=args.data_dir / "raw",
+        cache=args.data_dir / "cache" / "cvelistV5.git",
+        first=cve.FIRST_DAY,
+        fetched_at=datetime.now(UTC),
+    )
+    _report("cve", entries)
+
+
+def _extract_epss(args: argparse.Namespace) -> None:
+    now = datetime.now(UTC)
+    result = epss.extract(
+        raw_root=args.data_dir / "raw",
+        first=max(args.first, epss.FIRST_DAY),
+        last=now.date(),
+        fetched_at=now,
+        get=http.get,
+    )
+    _report("epss", result.entries)
+    if result.new_gaps:
+        for day in result.new_gaps:
+            print(f"epss: no file for {day}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _daily(args: argparse.Namespace) -> None:
+    _extract_kev(args)
+    _extract_cve(args)
+    try:
+        _extract_epss(args)
+    finally:
+        # A missing EPSS day still fails the run, but not before the rest is usable.
+        _load(args)
+        _build(args)
+
+
+def _build(args: argparse.Namespace) -> None:
+    dbt = Path(sys.executable).with_name("dbt")
+    subprocess.run(
+        [dbt, "--quiet", "build", "--project-dir", "dbt", "--profiles-dir", "dbt"],
+        check=True,
+        env=os.environ | {"VULNLAKE_DUCKDB": str(args.data_dir / "lake.duckdb")},
+    )
+    print("dbt: build passed")
+
+
+def _check_sources(_: argparse.Namespace) -> None:
+    problems = source_check.check(get=http.get, now=datetime.now(UTC))
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems:
+        sys.exit(1)
+    print("sources: no changes")
+
+
+def _load(args: argparse.Namespace) -> None:
+    raw_root = args.data_dir / "raw"
+    with local_catalog(args.data_dir) as catalog:
+        for source, load in (("kev", load_kev), ("cve", load_cve), ("epss", load_epss)):
+            result = load(catalog, raw_root)
+            print(f"{source}: loaded {result.files} files, {result.rows} rows")
+        refresh_views(catalog, args.data_dir / "lake.duckdb")

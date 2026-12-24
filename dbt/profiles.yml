@@ -1,0 +1,11 @@
+vulnlake:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      # `vulnlake load` creates this file, with views over the bronze Iceberg tables.
+      path: "{{ env_var('VULNLAKE_DUCKDB', 'data/lake.duckdb') }}"
+      extensions: [iceberg]
+      threads: 4
+      settings:
+        TimeZone: UTC  # as Athena does, so casts to date agree
