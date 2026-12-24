@@ -1,0 +1,15 @@
+# Airflow has its own environment, so its many pins never constrain the project's.
+[project]
+name = "vulnlake-airflow"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = ["apache-airflow==3.4.1", "apache-airflow-providers-standard"]
+
+[dependency-groups]
+dev = ["pytest>=9.2,<10"]
+
+[tool.uv]
+package = false
+
+[tool.pytest]
+testpaths = ["tests"]

@@ -105,7 +105,7 @@ Built on 2026-12-24. Every local acceptance check below passed on live data. The
   - Built on 2026-12-24, before Milestone 4, because it needs no AWS. 127 CVEs in 24 packages become 24 ordered upgrades, 1 overdue. All 127 deadlines matched a separate calculation from the raw files. Example: `docs/worklist-superset.md`.
   - `gold.cve_signal` covers only CVEs matched to an asset. Every CVE on every day would be about 75 million rows that nothing reads.
 - **6. Airflow, dashboard, README, final number (8 h, weeks 11 to 12).** Done: 7 unattended days, a real cost table, and the post-freeze result published.
-  - The Parquet extract, dashboard and README were built on 2026-12-24. Still open: Airflow, the 7 unattended days, the cost table (needs AWS) and the final number (late March 2027).
+  - The Parquet extract, dashboard and README were built on 2026-12-24. The Airflow DAG is built, tested and ran once by hand on live data. Still open: a server to run it on, the 7 unattended days, the cost table (needs AWS) and the final number (late March 2027).
 - Milestones 1 to 6 total 72 h of about 84 h, which leaves 12 h of slack.
 - **7. Go API (optional, after week 12, not in the 72 h).**
   - Read-only, over the Parquet extract. `GET /v1/cves/{id}?as_of=`, `GET /v1/assets/{id}/worklist?as_of=`, `GET /v1/backtest`, `GET /healthz`. It serves dates in the extract and never recomputes a tier or deadline, so the rules live only in dbt.

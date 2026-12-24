@@ -49,6 +49,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     load = commands.add_parser("load", help="load new raw files into bronze")
     load.set_defaults(run=_load)
 
+    build = commands.add_parser("build", help="build and test the models, then the extract")
+    build.set_defaults(run=_build)
+
     daily = commands.add_parser(
         "daily", help="extract, load and build everything missed since the last run"
     )

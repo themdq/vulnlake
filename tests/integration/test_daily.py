@@ -78,6 +78,10 @@ def test_daily_catches_up_after_three_missed_days(
 
     assert stale(tmp_path) == (2, 5)
 
+    (tmp_path / "data" / "extract" / "gold.cve_signal.parquet").unlink()
+    cli.main(["--data-dir", str(tmp_path / "data"), "build"])
+    assert (tmp_path / "data" / "extract" / "gold.cve_signal.parquet").exists()
+
 
 def stale(tmp_path: Path) -> tuple[int, int]:
     with duckdb.connect(str(tmp_path / "data" / "lake.duckdb"), read_only=True) as connection:

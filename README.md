@@ -62,7 +62,7 @@ All decisions are in [docs/adr](docs/adr), and the plan is in [docs/PLAN.md](doc
 
 ## Status
 
-Runs locally. Not built yet: the AWS version (S3, Glue, Athena), a scheduled run and the final backtest number.
+Runs locally. Not built yet: the AWS version (S3, Glue, Athena), a hosted scheduled run (the Airflow DAG in `airflow/` works locally) and the final backtest number.
 
 ## Data and credits
 
