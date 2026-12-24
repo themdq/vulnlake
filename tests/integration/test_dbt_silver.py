@@ -2,8 +2,6 @@
 
 import gzip
 import json
-import os
-import subprocess
 from compression import zstd
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -12,10 +10,9 @@ from typing import Any
 import duckdb
 import pytest
 
-from vulnlake import cli
+from vulnlake import cli, dbt
 from vulnlake.raw_store import RawStore
 
-REPO = Path(__file__).parents[2]
 START = datetime(2026, 12, 1, 18, tzinfo=UTC)
 
 
@@ -124,22 +121,9 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ],
     )
     cli.main(["--data-dir", str(data), "load"])
-    dbt(data, "build")
+    # Gold has its own fixture, in test_backtest.py.
+    dbt.run(data / "lake.duckdb", "build", "--exclude", "path:models/gold+", artifacts=data)
     return data / "lake.duckdb"
-
-
-def dbt(data: Path, *args: str) -> str:
-    folders = ["--target-path", str(data / "target"), "--log-path", str(data / "logs")]
-    result = subprocess.run(
-        ["dbt", *args, "--project-dir", "dbt", "--profiles-dir", "dbt", *folders],
-        cwd=REPO,
-        env=os.environ | {"VULNLAKE_DUCKDB": str(data / "lake.duckdb")},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return result.stdout
 
 
 def history(lake: Path, cve: str) -> list[tuple[Any, ...]]:
@@ -179,7 +163,8 @@ def test_removal_and_relisting_are_both_recorded(lake: Path) -> None:
 
 
 def test_milestone_1_proof_query_finds_the_model_switch_and_the_flip(lake: Path) -> None:
-    output = dbt(lake.parent, "show", "--select", "m1_proof", "--output", "json")
+    show = ["show", "--select", "m1_proof", "--output", "json"]
+    output = dbt.run(lake, *show, artifacts=lake.parent)
 
     rows = json.loads(output[output.index("{") :])["show"]
     assert [
@@ -213,9 +198,12 @@ def test_dim_cve_has_one_current_row_per_cve(lake: Path) -> None:
 
 
 def known_as_of(data: Path, cutoff: datetime) -> list[dict[str, Any]]:
-    variables = json.dumps({"as_of": f"{cutoff:%Y-%m-%d %H:%M:%S}"})
-    show = ["show", "--select", "known_as_of", "--output", "json", "--limit", "-1"]
-    output = dbt(data, *show, "--vars", variables)
+    output = dbt.run(
+        data / "lake.duckdb",
+        *("show", "--select", "known_as_of", "--output", "json", "--limit", "-1"),
+        artifacts=data,
+        variables={"as_of": f"{cutoff:%Y-%m-%d %H:%M:%S}"},
+    )
     rows: list[dict[str, Any]] = json.loads(output[output.index("{") :])["show"]
     return rows
 
@@ -241,7 +229,7 @@ def test_no_leak_deleting_everything_from_the_cutoff_on_changes_nothing(
 ) -> None:
     cutoff = START + timedelta(days=days)
     truncate_bronze(lake, tmp_path / "lake.duckdb", cutoff)
-    dbt(tmp_path, "run")
+    dbt.run(tmp_path / "lake.duckdb", "run", artifacts=tmp_path)
 
     expected = known_as_of(lake.parent, cutoff)
     assert expected

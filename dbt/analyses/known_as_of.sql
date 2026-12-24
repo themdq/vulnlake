@@ -1,6 +1,6 @@
 -- What was publicly known about every CVE just before a moment in the past (UTC)?
 -- Add `where cve_id = '...'` around it, or run with --limit -1 for all of them:
---   uv run dbt show --project-dir dbt --profiles-dir dbt --select known_as_of
+--   uv run vulnlake dbt show --select known_as_of
 --     --vars '{as_of: "2026-09-01 00:00:00"}'
 {% set cutoff = "cast('" ~ var('as_of', '2026-12-01 00:00:00') ~ " UTC' as timestamp with time zone)" %}
 

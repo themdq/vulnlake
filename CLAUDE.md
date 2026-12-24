@@ -3,7 +3,7 @@
 Answers two questions: which CVEs matter for a software inventory today, and what was publicly known about a CVE on a past date. The headline deliverable is a reproducible backtest against CISA KEV.
 
 - Plan and milestones: `docs/PLAN.md`. Decisions: `docs/adr/`.
-- Status: Milestones 1 and 2 are built and run locally on live data. Next is Milestone 3, the backtest. Commit `config/rules/v1.yml` before writing or running it.
+- Status: Milestones 1 to 3 are built and run locally on live data. Rules v1 are frozen. Next is Milestone 4, AWS: ask before any change there.
 
 ## Ask first
 - Any git push.
@@ -17,7 +17,8 @@ Answers two questions: which CVEs matter for a software inventory today, and wha
 - Types: `uv run mypy` (checks `src` and `tests`)
 - Catch up on missed days (extract, load, dbt build): `uv run vulnlake daily`
 - Single steps: `uv run vulnlake extract kev`, `uv run vulnlake extract cve` (first run about 1.1 GB and 7 minutes), `uv run vulnlake extract epss --from 2026-06-01`, `uv run vulnlake load`
-- Models only: `uv run dbt build --project-dir dbt --profiles-dir dbt`
+- Backtest report in `docs/backtest/`: `uv run vulnlake backtest` (`--no-fetch` to skip the update)
+- Any dbt command, with the rules passed in: `uv run vulnlake dbt build`
 - Live schema check: `uv run vulnlake check-sources`
 
 Local data lives in `data/` (git-ignored). `data/lake.duckdb` holds views over bronze and the dbt tables.

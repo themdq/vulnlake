@@ -22,7 +22,7 @@ def commit_catalog(repo: GitUpstream, cves: list[str]) -> None:
             "vendorProject": "v",
             "product": "p",
             "vulnerabilityName": "n",
-            "dateAdded": "2026-12-22",
+            "dateAdded": "2026-06-01",
             "shortDescription": "d",
             "requiredAction": "a",
             "dueDate": "2026-12-25",
@@ -30,7 +30,7 @@ def commit_catalog(repo: GitUpstream, cves: list[str]) -> None:
         }
         for cve in cves
     ]
-    when = f"2026-12-0{len(cves)}T00:00:00Z"
+    when = f"2026-06-0{len(cves)}T00:00:00Z"  # before the backtest window
     repo.commit({kev.FILENAME: json.dumps({"vulnerabilities": items})}, when)
 
 

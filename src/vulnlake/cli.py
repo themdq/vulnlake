@@ -2,15 +2,13 @@
 
 import argparse
 import logging
-import os
-import subprocess
 import sys
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 
-from vulnlake import http, source_check
+from vulnlake import backtest, dbt, http, source_check
 from vulnlake.extract import cve, epss, kev
 from vulnlake.lake.catalog import local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
@@ -54,6 +52,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         "check-sources", help="fail if a live source has changed shape; saves nothing"
     )
     check.set_defaults(run=_check_sources)
+
+    test = commands.add_parser("backtest", help="catch up, then write the backtest result")
+    _add_from(test)
+    test.add_argument("--no-fetch", action="store_true", help="use the tables already built")
+    test.add_argument("--output", type=Path, default=Path("docs/backtest"))
+    test.set_defaults(run=_backtest)
+
+    run_dbt = commands.add_parser("dbt", help="run any dbt command with the frozen rules")
+    run_dbt.add_argument("dbt_args", nargs=argparse.REMAINDER)
+    run_dbt.set_defaults(run=_dbt)
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
@@ -124,13 +132,25 @@ def _daily(args: argparse.Namespace) -> None:
 
 
 def _build(args: argparse.Namespace) -> None:
-    dbt = Path(sys.executable).with_name("dbt")
-    subprocess.run(
-        [dbt, "--quiet", "build", "--project-dir", "dbt", "--profiles-dir", "dbt"],
-        check=True,
-        env=os.environ | {"VULNLAKE_DUCKDB": str(args.data_dir / "lake.duckdb")},
-    )
+    dbt.run(args.data_dir / "lake.duckdb", "build")
     print("dbt: build passed")
+
+
+def _dbt(args: argparse.Namespace) -> None:
+    print(dbt.run(args.data_dir / "lake.duckdb", *args.dbt_args))
+
+
+def _backtest(args: argparse.Namespace) -> None:
+    if not args.no_fetch:
+        _daily(args)
+    report = backtest.write_report(
+        database=args.data_dir / "lake.duckdb",
+        raw_root=args.data_dir / "raw",
+        folder=args.output,
+        rules=dbt.load_rules(),
+        last=datetime.now(UTC).date() - timedelta(days=1),
+    )
+    print(f"backtest: wrote {report}")
 
 
 def _check_sources(_: argparse.Namespace) -> None:

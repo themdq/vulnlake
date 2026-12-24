@@ -1,4 +1,4 @@
--- Milestone 1 proof. Run: uv run dbt show --project-dir dbt --profiles-dir dbt --select m1_proof
+-- Milestone 1 proof. Run: uv run vulnlake dbt show --select m1_proof
 -- 1. The day EPSS switched model. 2. One silent KEV ransomware flip.
 with epss_days as (
     select score_date, min(model_version) as model_version

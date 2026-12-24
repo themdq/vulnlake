@@ -1,0 +1,16 @@
+models:
+  - name: backtest_event
+    description: >
+      One row per rule and KEV addition. KEV listing is not first exploitation: this
+      measures agreement with CISA's list, not detection of attacks.
+    columns:
+      - name: outcome
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [caught, missed, not_published]
+  - name: backtest_workload
+    description: One row per rule and day, over published CVEs not yet in KEV.
+    columns:
+      - name: flagged_count
+        data_tests: [not_null]

@@ -1,0 +1,212 @@
+"""The backtest on a set small enough to check by hand.
+
+Everything new is listed on 2026-07-02, so the cutoff is that midnight and the EPSS scores
+that count are from 07-01. Several cases would be "caught" only by looking past the cutoff.
+"""
+
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pyarrow as pa
+import pytest
+
+from vulnlake import dbt
+from vulnlake.lake.tables import CVE_CHANGE, EPSS_DAILY, KEV_SNAPSHOT, TableDefinition
+
+FOREVER = datetime.max.replace(tzinfo=UTC)
+EARLY = datetime(2026, 6, 14, 4, tzinfo=UTC)
+type Row = dict[str, Any]
+
+
+def at(day: int, hour: int) -> datetime:
+    return datetime(2026, 7, day, hour, tzinfo=UTC)
+
+
+def cve(cve_id: str, known_at: datetime = EARLY, **values: Any) -> Row:
+    return {"cve_id": cve_id, "known_at": known_at, "state": "PUBLISHED"} | values
+
+
+CVES = [
+    cve("CVE-1-1", ssvc_exploitation="active", cvss_score=5.0),
+    cve("CVE-1-2"),
+    cve("CVE-1-3"),
+    cve("CVE-1-4", ssvc_exploitation="poc", ssvc_automatable="yes"),
+    cve("CVE-1-5", ssvc_exploitation="poc", ssvc_automatable="no", cvss_score=9.8),
+    cve("CVE-1-6", ssvc_exploitation="none"),
+    cve("CVE-1-6", at(2, 5), ssvc_exploitation="active"),  # five hours too late
+    cve("CVE-1-7", at(2, 10)),  # published on the day it was listed
+    cve("CVE-1-8"),
+    cve("CVE-1-9"),
+    cve("CVE-1-10"),
+    cve("CVE-1-11"),
+    cve("CVE-1-12", cvss_score=9.0),  # never listed
+    cve("CVE-1-13", state="REJECTED", cvss_score=10.0),  # not in the population
+]
+# cve: score on 07-01, score on 07-02
+EPSS: dict[str, tuple[float, float]] = {
+    "CVE-1-1": (0.01, 0.01),
+    "CVE-1-2": (0.10, 0.10),
+    "CVE-1-3": (0.09, 0.90),  # jumped only after listing
+    "CVE-1-9": (0.01, 0.50),
+    "CVE-1-10": (0.20, 0.20),
+}
+OLD = ["CVE-1-11"]
+NEW = [f"CVE-1-{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 10)]
+KEV = [
+    (datetime(2026, 6, 10, tzinfo=UTC), OLD),
+    (at(2, 18), OLD + NEW),
+    (at(3, 2), [*OLD, *NEW, "CVE-1-9"]),  # dated 07-02 but committed after midnight
+    (at(4, 18), [*OLD, *NEW[:-1], "CVE-1-9"]),  # CISA removes CVE-1-10
+]
+EXPECTED_SIGNAL = {
+    "CVE-1-1": ("Exploited", "caught"),
+    "CVE-1-2": ("Likely", "caught"),
+    "CVE-1-3": ("Backlog", "missed"),
+    "CVE-1-4": ("Likely", "caught"),
+    "CVE-1-5": ("Severe", "missed"),
+    "CVE-1-6": ("Backlog", "missed"),
+    "CVE-1-7": (None, "not_published"),
+    "CVE-1-8": ("Backlog", "missed"),
+    "CVE-1-9": ("Backlog", "missed"),
+    "CVE-1-10": ("Likely", "caught"),
+}
+
+
+def build_lake(folder: Path, cutoff: datetime = FOREVER) -> Path:
+    """Bronze with only the rows public before the cutoff, then dbt."""
+    filler = {"run_id": "r", "source_version": "s", "commit_sha": "c", "record_blob": "b"}
+    text = dict.fromkeys(
+        ["vendor_project", "product", "vulnerability_name", "short_description", "required_action"],
+        "x",
+    )
+    kev_rows = [
+        text
+        | {
+            "cve_id": cve_id,
+            "commit_sha": f"k{n}",
+            "known_at": when,
+            "date_added": date(2026, 6, 10) if cve_id in OLD else date(2026, 7, 2),
+            "due_date": date(2026, 7, 5),
+            "ransomware_use": "Unknown",
+            "run_id": "r",
+        }
+        for n, (when, cves) in enumerate(KEV)
+        for cve_id in cves
+    ]
+    epss_rows = [
+        {
+            "score_date": date(2026, 7, day),
+            "cve_id": cve_id,
+            "epss": scores[min(day, 2) - 1],
+            "model_version": "v2026.06.15",
+            "known_at": at(day, 12),
+            "run_id": "r",
+        }
+        for day in (1, 2, 3, 4)
+        for cve_id, scores in EPSS.items()
+    ]
+    folder.mkdir(exist_ok=True)
+    tables: list[tuple[TableDefinition, list[Row]]] = [
+        (CVE_CHANGE, [filler | row for row in CVES]),
+        (KEV_SNAPSHOT, kev_rows),
+        (EPSS_DAILY, epss_rows),
+    ]
+    with duckdb.connect(str(folder / "lake.duckdb")) as connection:
+        connection.execute("create schema bronze")
+        for definition, rows in tables:
+            kept = [row for row in rows if row["known_at"] < cutoff]
+            connection.register("rows", pa.Table.from_pylist(kept, schema=definition.schema))
+            connection.execute(f"create table {definition.name} as select * from rows")
+    dbt.run(folder / "lake.duckdb", "run", artifacts=folder)
+    return folder / "lake.duckdb"
+
+
+@pytest.fixture(scope="module")
+def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_lake(tmp_path_factory.mktemp("backtest"))
+
+
+def query(lake: Path, sql: str) -> list[tuple[Any, ...]]:
+    with duckdb.connect(str(lake), read_only=True) as connection:
+        connection.execute("set TimeZone = 'UTC'")
+        return connection.execute(sql).fetchall()
+
+
+def test_every_hand_worked_case_gets_the_expected_tier_and_outcome(lake: Path) -> None:
+    rows = query(
+        lake, "select cve_id, tier, outcome from gold.backtest_event where rule_name = 'signal'"
+    )
+    assert {cve_id: (tier, outcome) for cve_id, tier, outcome in rows} == EXPECTED_SIGNAL
+
+
+@pytest.mark.parametrize(
+    ("rule", "caught"),
+    [
+        ("cvss_critical", {"CVE-1-5"}),
+        ("epss_only", {"CVE-1-2", "CVE-1-10"}),
+        ("ssvc_only", {"CVE-1-1", "CVE-1-4"}),
+    ],
+)
+def test_baselines_catch_only_what_their_one_source_shows(
+    lake: Path, rule: str, caught: set[str]
+) -> None:
+    rows = query(
+        lake,
+        f"select cve_id from gold.backtest_event where rule_name = '{rule}' and outcome = 'caught'",
+    )
+    assert {cve_id for (cve_id,) in rows} == caught
+
+
+def test_workload_counts_published_cves_not_yet_in_kev(lake: Path) -> None:
+    rows = query(
+        lake,
+        """
+        select rule_name, flagged_count, total_count from gold.backtest_workload
+        where as_of_date = date '2026-07-02' order by 1
+        """,
+    )
+    assert rows == [
+        ("cvss_critical", 2, 10),
+        ("epss_only", 2, 10),
+        ("signal", 4, 10),
+        ("ssvc_only", 2, 10),
+    ]
+
+
+def test_listed_cves_leave_the_workload_and_removed_ones_return(lake: Path) -> None:
+    rows = query(
+        lake,
+        """
+        select as_of_date, total_count from gold.backtest_workload
+        where rule_name = 'signal' and as_of_date >= date '2026-07-03' order by 1
+        """,
+    )
+    assert rows == [
+        (date(2026, 7, 3), 2),  # CVE-1-9 is not public as a KEV entry yet, and CVE-1-12
+        (date(2026, 7, 4), 1),
+        (date(2026, 7, 5), 2),  # CVE-1-10 is back
+    ]
+
+
+def test_no_leak_results_do_not_change_when_the_future_is_deleted(
+    lake: Path, tmp_path: Path
+) -> None:
+    """Keep the listing itself, but nothing public after it."""
+    truncated = build_lake(tmp_path / "past", cutoff=at(3, 3))
+
+    events = "select * from gold.backtest_event order by rule_name, cve_id"
+    assert query(truncated, events) == query(lake, events)
+    workload = (
+        "select * from gold.backtest_workload where as_of_date <= date '2026-07-03' order by 1, 2"
+    )
+    assert query(truncated, workload) == query(lake, workload)
+
+
+def test_unknown_condition_in_the_rules_file_stops_the_build(tmp_path: Path) -> None:
+    rules = dbt.load_rules()
+    rules["baselines"]["typo"] = [{"epss_atleast": 0.1}]
+
+    with pytest.raises(dbt.DbtError, match="epss_atleast"):
+        dbt.run(tmp_path / "lake.duckdb", "compile", rules=rules, artifacts=tmp_path)
