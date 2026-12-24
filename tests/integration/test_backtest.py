@@ -4,6 +4,7 @@ Everything new is listed on 2026-07-02, so the cutoff is that midnight and the E
 that count are from 07-01. Several cases would be "caught" only by looking past the cutoff.
 """
 
+import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -12,8 +13,10 @@ import duckdb
 import pyarrow as pa
 import pytest
 
-from vulnlake import dbt
+from vulnlake import cli, dbt
+from vulnlake.backtest import write_report
 from vulnlake.lake.tables import CVE_CHANGE, EPSS_DAILY, KEV_SNAPSHOT, TableDefinition
+from vulnlake.raw_store import RawStore
 
 FOREVER = datetime.max.replace(tzinfo=UTC)
 EARLY = datetime(2026, 6, 14, 4, tzinfo=UTC)
@@ -210,3 +213,35 @@ def test_unknown_condition_in_the_rules_file_stops_the_build(tmp_path: Path) -> 
 
     with pytest.raises(dbt.DbtError, match="epss_atleast"):
         dbt.run(tmp_path / "lake.duckdb", "compile", rules=rules, artifacts=tmp_path)
+
+
+def test_report_and_inputs_are_written_from_the_tables(lake: Path, tmp_path: Path) -> None:
+    for source in ("kev", "cve", "epss"):
+        RawStore(tmp_path / "raw").save(
+            source=source,
+            source_version=f"{source}-1",
+            source_date=date(2026, 7, 1),
+            run_id="r",
+            filename="f",
+            content=b"x",
+            known_at=at(1, 12),
+            fetched_at=at(1, 12),
+        )
+
+    report = write_report(
+        lake, tmp_path / "raw", tmp_path / "out", rules=dbt.load_rules(), last=date(2026, 7, 5)
+    )
+
+    text = report.read_text(encoding="utf-8")
+    assert "| signal | 4 of 9 | 44.4% |" in text
+    assert "1 more were not published" in text
+    assert "kev,2026-07-01,kev-1" in (tmp_path / "out" / "v1-inputs.csv").read_text("utf-8")
+
+
+def test_as_of_command_answers_for_one_cve_and_date(
+    lake: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for day, exploitation in (("2026-07-02", "none"), ("2026-07-03", "active")):
+        cli.main(["--data-dir", str(lake.parent), "as-of", day, "CVE-1-6"])
+        (row,) = json.loads(capsys.readouterr().out)
+        assert (row["cve_id"], row["ssvc_exploitation"]) == ("CVE-1-6", exploitation)

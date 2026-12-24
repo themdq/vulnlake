@@ -1,7 +1,5 @@
 -- What was publicly known about every CVE just before a moment in the past (UTC)?
--- Add `where cve_id = '...'` around it, or run with --limit -1 for all of them:
---   uv run vulnlake dbt show --select known_as_of
---     --vars '{as_of: "2026-09-01 00:00:00"}'
+-- For one CVE: uv run vulnlake as-of 2026-09-01 CVE-2023-20867
 {% set cutoff = "cast('" ~ var('as_of', '2026-12-01 00:00:00') ~ " UTC' as timestamp with time zone)" %}
 
 with cve as (
@@ -44,4 +42,5 @@ select
 from cve
 full outer join kev on kev.cve_id = cve.cve_id
 left join epss on epss.cve_id = coalesce(cve.cve_id, kev.cve_id)
+{% if var('cve_id', none) %}where coalesce(cve.cve_id, kev.cve_id) = '{{ var('cve_id') }}'{% endif %}
 order by 1

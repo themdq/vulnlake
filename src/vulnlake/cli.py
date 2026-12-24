@@ -1,7 +1,9 @@
 """Command line entry point."""
 
 import argparse
+import json
 import logging
+import re
 import sys
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -58,6 +60,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     test.add_argument("--no-fetch", action="store_true", help="use the tables already built")
     test.add_argument("--output", type=Path, default=Path("docs/backtest"))
     test.set_defaults(run=_backtest)
+
+    as_of = commands.add_parser(
+        "as-of", help="what was public about one CVE just before midnight UTC on a date"
+    )
+    as_of.add_argument("date", type=date.fromisoformat, help="YYYY-MM-DD, from 2026-06-15")
+    as_of.add_argument("cve_id", type=_cve_id)
+    as_of.set_defaults(run=_as_of)
 
     run_dbt = commands.add_parser("dbt", help="run any dbt command with the frozen rules")
     run_dbt.add_argument("dbt_args", nargs=argparse.REMAINDER)
@@ -134,6 +143,21 @@ def _daily(args: argparse.Namespace) -> None:
 def _build(args: argparse.Namespace) -> None:
     dbt.run(args.data_dir / "lake.duckdb", "build")
     print("dbt: build passed")
+
+
+def _cve_id(text: str) -> str:
+    if not re.fullmatch(r"CVE-\d+-\d+", text):
+        raise argparse.ArgumentTypeError(f"not a CVE ID: {text!r}")
+    return text
+
+
+def _as_of(args: argparse.Namespace) -> None:
+    output = dbt.run(
+        args.data_dir / "lake.duckdb",
+        *("--quiet", "show", "--select", "known_as_of", "--output", "json"),
+        variables={"as_of": f"{args.date} 00:00:00", "cve_id": args.cve_id},
+    )
+    print(json.dumps(json.loads(output[output.index("{") :])["show"], indent=2))
 
 
 def _dbt(args: argparse.Namespace) -> None:

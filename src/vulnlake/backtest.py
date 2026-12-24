@@ -143,8 +143,8 @@ def write_report(
     folder.mkdir(parents=True, exist_ok=True)
     report = folder / f"{rules['version']}.md"
     report.write_text(render(rules["version"], periods, first=first, last=last), encoding="utf-8")
-    inputs = "\n".join(inputs(raw_root, first, last))
-    (folder / f"{rules['version']}-inputs.csv").write_text(inputs, encoding="utf-8")
+    lines = inputs(raw_root, first, last)
+    (folder / f"{rules['version']}-inputs.csv").write_text("\n".join(lines), encoding="utf-8")
     return report
 
 

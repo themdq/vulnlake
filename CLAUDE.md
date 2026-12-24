@@ -18,6 +18,7 @@ Answers two questions: which CVEs matter for a software inventory today, and wha
 - Catch up on missed days (extract, load, dbt build): `uv run vulnlake daily`
 - Single steps: `uv run vulnlake extract kev`, `uv run vulnlake extract cve` (first run about 1.1 GB and 7 minutes), `uv run vulnlake extract epss --from 2026-06-01`, `uv run vulnlake load`
 - Backtest report in `docs/backtest/`: `uv run vulnlake backtest` (`--no-fetch` to skip the update)
+- What was public about a CVE before a date: `uv run vulnlake as-of 2026-09-01 CVE-2023-20867`
 - Any dbt command, with the rules passed in: `uv run vulnlake dbt build`
 - Live schema check: `uv run vulnlake check-sources`
 
