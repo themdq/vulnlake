@@ -1,0 +1,38 @@
+# Signal rules, version 1. Frozen on 2026-12-24. Never edit this file: add v2.yml.
+# Reasons and limits: docs/adr/0003 and docs/adr/0007.
+version: v1
+
+# Checked in order. A CVE gets the first tier with a matching condition.
+tiers:
+  - name: Exploited
+    any:
+      - {kev_listed: true}
+      - {ssvc_exploitation: active}
+  - name: Likely
+    any:
+      - {epss_at_least: 0.10}
+      - {ssvc_exploitation: poc, ssvc_automatable: "yes"}
+  - name: Severe
+    any:
+      - {cvss_at_least: 9.0}
+  - name: Backlog
+    any: [{}]
+
+# A KEV addition counts as caught if its tier the day before was one of these.
+flagged_tiers: [Exploited, Likely]
+
+# Simple rules to compare against. Each flags a CVE when any condition matches.
+baselines:
+  cvss_critical: [{cvss_at_least: 9.0}]
+  epss_only: [{epss_at_least: 0.10}]
+  ssvc_only: [{ssvc_exploitation: active}, {ssvc_exploitation: poc, ssvc_automatable: "yes"}]
+
+backtest:
+  first_listing_day: 2026-06-16  # so every day-before EPSS score is from model v5
+  # Some results up to here were seen before the freeze, so they are only exploratory.
+  exploratory_until: 2026-12-23
+  # The final number uses only listings from here on. The freeze day itself is left out.
+  final_from: 2026-12-25
+  # Each CVE counts once, at its first listing. Entries CISA removed later stay in, because
+  # the removal was not known on the day they were listed.
+  include_later_removed: true
