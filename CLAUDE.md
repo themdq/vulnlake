@@ -24,6 +24,7 @@ Answers two questions: which CVEs matter for a software inventory today, and wha
 - What to upgrade on an asset from `config/assets.yml`: `uv run vulnlake worklist superset`
 - Dashboard, over the Parquet extract that `daily` writes: `uv run streamlit run apps/dashboard/app.py`
 - The daily run as an Airflow DAG, in its own environment: `airflow/`. Test: `cd airflow && uv run pytest`
+- The same DAG in containers on a shared server, with its own local lake: `airflow/README.md`
 - Go API over the same extract: `cd apps/api && go run . -extract ../../data/extract`. Test: `go test ./...`. Contract: `apps/api/openapi.yaml`
 - The same lake on AWS: `uv run vulnlake --lake aws daily` (needs `VULNLAKE_BUCKET`). Prove both lakes hold the same rows: `uv run vulnlake compare` (read-only)
 - Terraform in `infra/` is applied by hand, one workspace per account. Steps, also for a new account: `infra/README.md`. Safe checks: `terraform validate` and `terraform test` (mock AWS)
