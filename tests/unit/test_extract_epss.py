@@ -84,6 +84,27 @@ def test_corrupt_download_is_quarantined_and_fetched_again(tmp_path: Path) -> No
     assert list(current_entries(tmp_path, "epss")) == ["2026-06-15"]
 
 
+def test_file_of_another_day_is_quarantined_and_fetched_again(tmp_path: Path) -> None:
+    day = date(2026, 6, 15)
+    stale = scores(day - timedelta(days=1))
+    epss.extract(raw_root=tmp_path, first=day, last=day, fetched_at=NOW, get=lambda _: stale)
+    assert [entry.status for entry in read_entries(tmp_path, "epss")] == ["quarantined"]
+
+    run(tmp_path, FakeSite(), day, day)
+    assert list(current_entries(tmp_path, "epss")) == ["2026-06-15"]
+
+
+def test_file_without_a_header_is_ok(tmp_path: Path) -> None:
+    day = date(2021, 5, 1)
+    content = gzip.compress(b"cve,epss\nCVE-1-1,0.5\n")
+
+    result = epss.extract(
+        raw_root=tmp_path, first=day, last=day, fetched_at=NOW, get=lambda _: content
+    )
+
+    assert [entry.status for entry in result.entries] == ["ok"]
+
+
 def test_failure_part_way_keeps_the_days_already_saved(tmp_path: Path) -> None:
     def get(url: str) -> bytes:
         if "2026-06-17" in url:

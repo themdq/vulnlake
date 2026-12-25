@@ -58,12 +58,13 @@ def extract(
     new_gaps: list[date] = []
     pool = ThreadPoolExecutor(_DOWNLOADS)
     try:
-        downloads = pool.map(lambda day: get(URL.format(day=day)), wanted)
+        downloads = pool.map(lambda day: get(URL.format(day=day)), wanted, buffersize=_DOWNLOADS)
         for day, content in zip(wanted, downloads, strict=True):
             if content is None:
                 if day < fetched_at.date():
                     new_gaps.append(day)
                 continue
+            status, known = _inspect(content, day)
             entries.append(
                 store.save(
                     source=SOURCE,
@@ -72,9 +73,9 @@ def extract(
                     run_id=run_id,
                     filename=f"epss_scores-{day}.csv.gz",
                     content=content,
-                    known_at=known_at(content, day),
+                    known_at=known,
                     fetched_at=fetched_at,
-                    status=_status(content),
+                    status=status,
                 )
             )
     finally:
@@ -88,20 +89,22 @@ def known_at(content: bytes, day: date) -> datetime:
     Files before 2022-02-04 have no header, and later ones used midnight to mean "this
     date". Taking midnight literally would claim the scores were public before they were.
     """
+    return _inspect(content, day)[1]
+
+
+def _inspect(content: bytes, day: date) -> tuple[Status, datetime]:
+    """The file's status and `known_at`, from unzipping it once.
+
+    A damaged file, or one that says it holds another day's scores, is quarantined, so the
+    next run fetches the day again.
+    """
+    end_of_day = datetime.combine(day, time(23, 59, 59), tzinfo=UTC)
     try:
         header = gzip.decompress(content).split(b"\n", 1)[0]
     except OSError, EOFError, zlib.error:
-        header = b""
-    if match := _SCORE_DATE.match(header):
-        stamp = datetime.fromisoformat(match[1].decode()).astimezone(UTC)
-        if stamp.time() != time.min:
-            return stamp
-    return datetime.combine(day, time(23, 59, 59), tzinfo=UTC)
-
-
-def _status(content: bytes) -> Status:
-    try:
-        gzip.decompress(content)
-    except OSError, EOFError, zlib.error:
-        return "quarantined"
-    return "ok"
+        return "quarantined", end_of_day
+    if not (match := _SCORE_DATE.match(header)):
+        return "ok", end_of_day
+    stamp = datetime.fromisoformat(match[1].decode()).astimezone(UTC)
+    status: Status = "ok" if stamp.date() == day else "quarantined"
+    return status, end_of_day if stamp.time() == time.min else stamp
