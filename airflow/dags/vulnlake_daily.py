@@ -46,11 +46,12 @@ with DAG(
     tags=["vulnlake"],
 ) as dag:
     sources = [step(f"extract {source}") for source in ("kev", "cve", "osv", "epss")]
-    # One source that cannot be fetched or loaded should not hold back the others.
+    # One missing source should not hold back the others.
     load = step("load", trigger_rule="all_done")
-    build = step("build", trigger_rule="all_done")
+    # Not after a failed load: results from a partial one would look like today's.
+    build = step("build")
     # Without this last task, a failed source would be hidden by a successful build.
     finished = EmptyOperator(task_id="all_sources_ok")
 
-    sources >> load >> build
-    [*sources, load, build] >> finished
+    sources >> load >> build >> finished
+    sources >> finished

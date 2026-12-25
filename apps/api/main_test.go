@@ -224,7 +224,7 @@ func TestAdvisoriesWithoutACveAreInTheWorklist(t *testing.T) {
 func TestAnAssetThatLeftTheInventoryHasNoNewestWorklist(t *testing.T) {
 	folder := fixture(t)
 	status, body := get(t, folder, "/v1/assets/gone/worklist")
-	if status != 404 || !strings.Contains(fmt.Sprint(body["error"]), "not in the inventory") {
+	if status != 404 || !strings.Contains(fmt.Sprint(body["error"]), "no packages in the inventory") {
 		t.Errorf("got %d %v", status, body)
 	}
 	if status, body := get(t, folder, "/v1/assets/gone/worklist?as_of=2026-07-02"); status != 200 {

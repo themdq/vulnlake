@@ -5,7 +5,7 @@ that count are from 07-01. Several cases would be "caught" only by looking past 
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from shutil import copyfile
@@ -16,7 +16,7 @@ import pyarrow as pa
 import pytest
 
 from vulnlake import cli, dbt
-from vulnlake.backtest import read_results, summary, write_report
+from vulnlake.backtest import ReportRefusedError, read_results, summary, write_report
 from vulnlake.lake.tables import CVE_CHANGE, EPSS_DAILY, KEV_SNAPSHOT, TableDefinition
 from vulnlake.raw_store import RawStore
 
@@ -223,9 +223,10 @@ def test_unknown_condition_in_the_rules_file_stops_the_build(tmp_path: Path) -> 
         dbt.run(tmp_path / "lake.duckdb", "compile", rules=rules, artifacts=tmp_path)
 
 
-def test_report_and_inputs_are_written_from_the_tables(lake: Path, tmp_path: Path) -> None:
-    for source in ("kev", "cve", "epss"):
-        RawStore(tmp_path / "raw").save(
+def save_inputs(lake: Path, folder: Path, not_loaded: Sequence[str] = ()) -> Path:
+    """One raw file per source, and a copy of the lake that has loaded all but some."""
+    entries = [
+        RawStore(folder / "raw").save(
             source=source,
             source_version=f"{source}-1",
             source_date=date(2026, 7, 1),
@@ -235,19 +236,50 @@ def test_report_and_inputs_are_written_from_the_tables(lake: Path, tmp_path: Pat
             known_at=at(1, 12),
             fetched_at=at(1, 12),
         )
+        for source in ("kev", "cve", "epss")
+    ]
+    copyfile(lake, folder / "loaded.duckdb")
+    with duckdb.connect(str(folder / "loaded.duckdb")) as connection:
+        connection.execute("create schema ops; create table ops.manifest (path text)")
+        for entry in entries:
+            if entry.source not in not_loaded:
+                connection.execute("insert into ops.manifest values (?)", [entry.path])
+    return folder / "loaded.duckdb"
+
+
+def test_report_and_inputs_are_written_from_the_tables(lake: Path, tmp_path: Path) -> None:
+    loaded = save_inputs(lake, tmp_path)
 
     report = write_report(
-        lake, tmp_path / "raw", tmp_path / "out", rules=dbt.load_rules(), last=date(2026, 7, 5)
+        loaded, tmp_path / "raw", tmp_path / "out", rules=dbt.load_rules(), last=date(2026, 7, 5)
     )
 
     text = report.read_text(encoding="utf-8")
     assert "| signal | 4 of 9 | 44.4% |" in text
     assert "1 more were not published" in text
     write_report(
-        lake, tmp_path / "raw", tmp_path / "out", rules=dbt.load_rules(), last=date(2026, 7, 2)
+        loaded, tmp_path / "raw", tmp_path / "out", rules=dbt.load_rules(), last=date(2026, 7, 2)
     )
     assert "| signal | 4 of 8 | 50.0% |" in report.read_text(encoding="utf-8")
     assert "kev,2026-07-01,kev-1" in (tmp_path / "out" / "v1-inputs.csv").read_text("utf-8")
+
+
+@pytest.mark.parametrize("not_loaded", [["kev"], ["cve"], ["epss"], ["kev", "epss"]])
+def test_report_refuses_inputs_that_the_lake_has_not_loaded(
+    lake: Path, tmp_path: Path, not_loaded: list[str]
+) -> None:
+    database = save_inputs(lake, tmp_path, not_loaded)
+
+    with pytest.raises(ReportRefusedError, match=rf"not loaded: {', '.join(not_loaded)}\."):
+        write_report(
+            database,
+            tmp_path / "raw",
+            tmp_path / "out",
+            rules=dbt.load_rules(),
+            last=date(2026, 7, 5),
+        )
+
+    assert not (tmp_path / "out").exists()
 
 
 @pytest.mark.parametrize("zone", ["UTC", "America/New_York", "Asia/Tokyo"])
@@ -294,7 +326,7 @@ def lake_with_gap(lake: Path, tmp_path: Path) -> Path:
 def test_report_refuses_a_listing_on_a_day_without_epss(
     lake_with_gap: Path, tmp_path: Path
 ) -> None:
-    with pytest.raises(LookupError, match=r"2026-07-02.*person must decide"):
+    with pytest.raises(ReportRefusedError, match=r"2026-07-02.*person must decide"):
         write_report(
             lake_with_gap,
             tmp_path / "raw",

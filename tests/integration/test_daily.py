@@ -13,7 +13,6 @@ from tests.integration.test_worklist import ADVISORIES, save_matches, save_snaps
 from tests.lake import cve_record, item, save_cve_changes, save_epss, save_kev
 from vulnlake import backtest, cli, dbt, http
 from vulnlake.extract import cve, kev
-from vulnlake.lake.catalog import local_catalog
 
 TODAY = datetime.now(UTC).date()
 
@@ -86,54 +85,40 @@ def test_daily_catches_up_after_three_missed_days(
     assert (tmp_path / "data" / "extract" / "gold.cve_signal.parquet").exists()
 
 
-def osv_in_the_lake(data: Path) -> tuple[list[str], list[str]]:
-    """The OSV snapshots in bronze, and those that the manifest table has as loaded."""
-    with local_catalog(data) as catalog:
-        bronze = catalog.load_table("bronze.osv_match").scan().to_arrow().to_pylist()
-        manifest = catalog.load_table("ops.manifest").scan().to_arrow().to_pylist()
-    return (
-        sorted({row["source_version"] for row in bronze}),
-        sorted(row["source_version"] for row in manifest if row["source"] == "osv"),
-    )
-
-
-def test_osv_waits_for_the_inventory_it_was_asked_about(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_a_failed_load_leaves_the_last_extract_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """New matches beside an old inventory join on nothing, and vulnerabilities disappear."""
-    first, second = (datetime(2026, 12, day, 18, tzinfo=UTC) for day in (1, 2))
+    """A new inventory without its OSV matches would read as "nothing to upgrade"."""
+    for source in ("kev", "cve", "osv", "epss"):
+        monkeypatch.setattr(cli, f"_extract_{source}", lambda _: None)
+    first, second = (datetime(2026, 12, day, 12, tzinfo=UTC) for day in (1, 2))
 
     def save(when: datetime, version: str) -> None:
         assets = [{"id": "web", "is_exposed": True, "lockfile": f"pillow=={version}"}]
         save_snapshot(tmp_path, "inventory", when, json.dumps({"assets": assets}).encode())
         save_matches(tmp_path, when, ADVISORIES)
 
-    load = ["--data-dir", str(tmp_path), "load"]
+    save_kev(tmp_path, first, [item("CVE-1-1")])
+    save_cve_changes(tmp_path, [(first, cve_record("CVE-1-1", 5.0))])
+    save_epss(tmp_path, first, {"CVE-1-1": 0.2})
     save(first, "10.0.0")
-    cli.main(load)
+    daily = ["--data-dir", str(tmp_path), "daily"]
+    cli.main(daily)
+    extract = tmp_path / "extract"
+    before = {path.name: path.stat().st_mtime_ns for path in extract.iterdir()}
+    assert "silver.component_vuln.parquet" in before
     save(second, "10.1.0")
-    save_kev(tmp_path, second, [item("CVE-1-1")])
-    (raw,) = (tmp_path / "raw" / "inventory" / "2026-12-02").rglob("inventory")
-    content = raw.read_bytes()
-    raw.unlink()
+    next((tmp_path / "raw" / "osv" / "2026-12-02").rglob("osv")).unlink()
     capsys.readouterr()
 
     with pytest.raises(SystemExit) as stop:
-        cli.main(load)
+        cli.main(daily)
 
     assert stop.value.code == 1
     printed = capsys.readouterr()
-    assert "osv: held back, because inventory was not loaded" in printed.err
-    assert printed.err.endswith("load: failed sources: inventory, osv\n")
-    assert "kev: loaded 1 files, 1 rows" in printed.out
-    assert osv_in_the_lake(tmp_path) == ([first.isoformat()], [first.isoformat()])
-
-    raw.write_bytes(content)
-    cli.main(load)
-
-    assert "inventory: loaded 1 files, 1 rows" in capsys.readouterr().out
-    both = [first.isoformat(), second.isoformat()]
-    assert osv_in_the_lake(tmp_path) == (both, both)
+    assert "inventory: loaded 1 files, 1 rows" in printed.out
+    assert printed.err.endswith("daily: failed sources: osv\n")
+    assert {path.name: path.stat().st_mtime_ns for path in extract.iterdir()} == before
 
 
 def test_backtest_writes_no_report_if_a_source_was_not_loaded(
@@ -141,7 +126,6 @@ def test_backtest_writes_no_report_if_a_source_was_not_loaded(
 ) -> None:
     for source in ("kev", "cve", "osv", "epss"):
         monkeypatch.setattr(cli, f"_extract_{source}", lambda _: None)
-    monkeypatch.setattr(cli, "_build", lambda _: None)
     reports: list[object] = []
     monkeypatch.setattr(backtest, "write_report", lambda **options: reports.append(options))
     save_kev(tmp_path, datetime(2026, 12, 1, tzinfo=UTC), [item("CVE-1-1")])

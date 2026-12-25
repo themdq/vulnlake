@@ -24,6 +24,10 @@ TABLES = (
 )
 
 
+class MissingTableError(LookupError):
+    """The extract was written by older code, or never."""
+
+
 def write(database: Path, folder: Path, rules: dict[str, Any], last: date) -> None:
     """Replace each file whole, so a reader never sees half of one."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -42,6 +46,10 @@ def write(database: Path, folder: Path, rules: dict[str, Any], last: date) -> No
 
 def connect(folder: Path) -> duckdb.DuckDBPyConnection:
     """The extract under the same table names as the lake."""
+    if missing := [table for table in TABLES if not (folder / f"{table}.parquet").exists()]:
+        raise MissingTableError(
+            f"the extract in {folder} has no {', '.join(missing)}. Run `uv run vulnlake build`"
+        )
     connection = duckdb.connect()
     connection.execute("set TimeZone = 'UTC'")
     connection.execute("create schema silver; create schema gold")

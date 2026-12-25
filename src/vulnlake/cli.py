@@ -19,7 +19,7 @@ from vulnlake import backtest, compare, dbt, extract_parquet, http, source_check
 from vulnlake.extract import cve, epss, inventory, kev, osv
 from vulnlake.lake.catalog import glue_catalog, local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
-from vulnlake.lake.load import INVENTORY, OSV, SOURCES, MissingRawFileError, load
+from vulnlake.lake.load import SOURCES, MissingRawFileError, load
 from vulnlake.manifest import ManifestEntry
 from vulnlake.parse.inventory import components, purl
 
@@ -222,7 +222,7 @@ def _extract_epss(args: argparse.Namespace) -> None:
     _report("epss", result.entries)
     if result.new_gaps:
         for day in result.new_gaps:
-            print(f"epss: no file for {day}", file=sys.stderr)
+            print(f"epss: no good file for {day}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -260,17 +260,19 @@ def _daily(args: argparse.Namespace) -> None:
     ):
         try:
             extract(args)
-        except SystemExit:  # a missing EPSS day, which it has reported
+        except SystemExit:  # an EPSS day without a good file, which it has reported
             failed.append(source)
         except Exception:
             logging.exception("%s failed", source)
             failed.append(source)
     # A failed push stops here: nothing is loaded before its raw file is in S3.
     _push(args)
-    # A failed source still fails the run, but not before the rest is usable.
-    failed += _load_bronze(args)
-    _build(args)
-    _exit_if_failed("daily", failed)
+    not_loaded = _load_bronze(args)
+    # A source that was not fetched still fails the run, but not before the rest is usable. After
+    # a partial load nothing is built: stale or falsely clean results would look like today's.
+    if not not_loaded:
+        _build(args)
+    _exit_if_failed("daily", failed + not_loaded)
 
 
 def _exit_if_failed(command: str, sources: Sequence[str]) -> None:
@@ -337,7 +339,7 @@ def _backtest(args: argparse.Namespace) -> None:
             rules=dbt.load_rules(),
             last=_yesterday(),
         )
-    except backtest.MissingScoresError as error:
+    except backtest.ReportRefusedError as error:
         sys.exit(str(error))
     print(f"backtest: wrote {report}")
 
@@ -397,11 +399,6 @@ def _load_bronze(args: argparse.Namespace) -> list[str]:
         else local_catalog(args.data_dir)
     ) as catalog:
         for source in SOURCES:
-            # OSV was asked about one inventory. Beside an older one, matches would go missing.
-            if source is OSV and INVENTORY.name in failed:
-                print("osv: held back, because inventory was not loaded", file=sys.stderr)
-                failed.append(source.name)
-                continue
             try:
                 result = load(catalog, args.raw_root, source, fetch=fetch)
             except MissingRawFileError as error:  # it says what to do, so no traceback

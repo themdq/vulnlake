@@ -147,6 +147,30 @@ def test_unreadable_date_is_quarantined_and_later_days_are_saved(
     assert result.entries[0].known_at == datetime(2026, 6, 15, 23, 59, 59, tzinfo=UTC)
 
 
+@pytest.mark.parametrize("header", ["#model_version:v1", "#score_date:2026-06-15", "#"])
+def test_a_header_that_the_parser_refuses_is_quarantined(tmp_path: Path, header: str) -> None:
+    day = date(2026, 6, 15)
+    content = gzip.compress(f"{header}\ncve,epss\nCVE-1-1,0.5\n".encode())
+
+    result = epss.extract(
+        raw_root=tmp_path, first=day, last=day, fetched_at=NOW, get=lambda _: content
+    )
+
+    assert [entry.status for entry in result.entries] == ["quarantined"]
+
+
+def test_a_past_day_with_only_a_quarantined_file_is_a_gap(tmp_path: Path) -> None:
+    today = NOW.date()
+    yesterday = today - timedelta(days=1)
+
+    for _ in range(2):  # and it stays one
+        result = epss.extract(
+            raw_root=tmp_path, first=yesterday, last=today, fetched_at=NOW, get=lambda _: b"junk"
+        )
+        assert [entry.status for entry in result.entries] == ["quarantined"] * 2
+        assert result.new_gaps == [yesterday], "today's file may still be replaced"
+
+
 def test_file_without_a_header_is_ok(tmp_path: Path) -> None:
     day = date(2021, 5, 1)
     content = gzip.compress(b"cve,epss\nCVE-1-1,0.5\n")

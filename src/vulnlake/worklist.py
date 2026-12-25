@@ -67,8 +67,8 @@ def newest_day(connection: duckdb.DuckDBPyConnection) -> date | None:
 def days(connection: duckdb.DuckDBPyConnection) -> dict[str, list[date]]:
     """Every asset that ever had a match, and the days that can be shown for it, newest first.
 
-    Before its first match, or while it is not in the inventory, there is nothing to say about
-    an asset. That is not the same as nothing to upgrade. The connection must use UTC.
+    Before its first match, or while it has no packages in the inventory, there is nothing to say
+    about an asset. That is not the same as nothing to upgrade. The connection must use UTC.
     """
     found: dict[str, list[date]] = {}
     for asset_id, day in connection.execute(
@@ -116,13 +116,13 @@ def read(
         as_of = newest_day(connection)
         if known[asset_id] and as_of != known[asset_id][0]:
             raise LookupError(
-                f"no worklist for {asset_id!r}: it is not in the inventory on {as_of}, the "
-                f"newest day. It was last in it on {known[asset_id][0]}"
+                f"no worklist for {asset_id!r}: it has no packages in the inventory on "
+                f"{as_of}, the newest day. It last had some on {known[asset_id][0]}"
             )
     if as_of is None or as_of not in known[asset_id]:
         raise LookupError(
             f"no worklist for {asset_id!r} on {as_of or 'any day yet'}: a day must be after the "
-            "first match and in the backtest, with the asset in the inventory and an EPSS file for "
+            "first match and in the backtest, with packages in the inventory and an EPSS file for "
             "the day before. Run `vulnlake daily`"
         )
     visible = """

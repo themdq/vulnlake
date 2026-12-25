@@ -295,8 +295,8 @@ func (a *api) withoutCve(ctx context.Context, asset, asOf string) ([]advisory, e
 
 // worklistDay is the wanted day, or the newest one of all assets. An empty list on it means that
 // nothing is left to fix, so a day that says nothing about the asset is an error: without EPSS
-// scores, before the first match, or when it is not in the inventory. The same rule as days() in
-// worklist.py.
+// scores, before the first match, or while it has no packages in the inventory. The same rule as
+// days() in worklist.py.
 func (a *api) worklistDay(ctx context.Context, asset string, wanted *string) (*string, error) {
 	workload, inventory := a.from("gold.backtest_workload"), a.from("silver.asset_component")
 	query := `
@@ -327,7 +327,7 @@ func (a *api) worklistDay(ctx context.Context, asset string, wanted *string) (*s
 	}
 	if !shown {
 		return nil, problem{http.StatusNotFound, "no worklist for this asset on " + *day(chosen) +
-			": no EPSS scores, before its first match, or not in the inventory"}
+			": no EPSS scores, before its first match, or no packages in the inventory"}
 	}
 	return day(chosen), nil
 }
