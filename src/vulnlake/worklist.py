@@ -33,6 +33,20 @@ class Package:
     def due(self) -> date | None:
         return min((cve.due for cve in self.cves.values() if cve.due), default=None)
 
+    @property
+    def upgrade_to(self) -> Version | None:
+        """The one release that has every fix there is."""
+        return max((cve.upgrade_to for cve in self.cves.values() if cve.upgrade_to), default=None)
+
+    @property
+    def without_fix(self) -> int:
+        """How many of its CVEs no release fixes yet."""
+        return sum(cve.upgrade_to is None for cve in self.cves.values())
+
+    def top_tier(self, tiers: list[str]) -> str:
+        """`tiers` go from most to least urgent."""
+        return min((cve.tier for cve in self.cves.values()), key=tiers.index)
+
 
 @dataclass(frozen=True)
 class Worklist:
@@ -92,8 +106,8 @@ def read(
             cve.fixes.add(min(later))
 
     def urgency(package: Package) -> tuple[date, int, int, str]:
-        best_tier = min(tiers.index(cve.tier) for cve in package.cves.values())
-        return package.due or date.max, best_tier, -len(package.cves), package.name
+        tier = tiers.index(package.top_tier(tiers))
+        return package.due or date.max, tier, -len(package.cves), package.name
 
     return Worklist(asset_id, as_of, sorted(packages.values(), key=urgency), without_cve)
 
@@ -112,12 +126,10 @@ def render(work: Worklist, tiers: list[str]) -> str:
         "|---|---|---|---|---|---|---|---|",
     ]
     for number, package in enumerate(work.packages, start=1):
-        fixes = [cve.upgrade_to for cve in package.cves.values()]
-        target = max((fix for fix in fixes if fix), default="none")
-        tier = min((cve.tier for cve in package.cves.values()), key=tiers.index)
         lines.append(
-            f"| {number} | {package.name} | {package.version} | {target} | {len(fixes)} "
-            f"| {fixes.count(None)} | {package.due or 'next upgrade'} | {tier} |"
+            f"| {number} | {package.name} | {package.version} | {package.upgrade_to or 'none'} "
+            f"| {len(package.cves)} | {package.without_fix} | {package.due or 'next upgrade'} "
+            f"| {package.top_tier(tiers)} |"
         )
     lines += [
         "",

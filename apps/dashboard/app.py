@@ -42,17 +42,15 @@ def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> No
     upgrades = []
     details = []
     for package in work.packages:
-        fixes = [cve.upgrade_to for cve in package.cves.values()]
-        target = max((fix for fix in fixes if fix), default=None)
         upgrades.append(
             {
                 "Package": package.name,
                 "Now": package.version,
-                "Upgrade to": str(target) if target else "no fix yet",
+                "Upgrade to": str(package.upgrade_to or "no fix yet"),
                 "First due": package.due,
-                "CVEs": len(fixes),
-                "Without a fix": fixes.count(None),
-                "Top tier": min((cve.tier for cve in package.cves.values()), key=tiers.index),
+                "CVEs": len(package.cves),
+                "Without a fix": package.without_fix,
+                "Top tier": package.top_tier(tiers),
             }
         )
         details += [
