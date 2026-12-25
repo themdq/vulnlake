@@ -35,7 +35,7 @@ from vulnlake import cli, dbt, http
 from vulnlake.extract import cve, epss, kev, osv
 from vulnlake.lake import catalog as lake_catalog
 from vulnlake.lake.catalog import glue_catalog, local_catalog
-from vulnlake.lake.load import load_cve, load_epss, load_kev
+from vulnlake.lake.load import CVE, EPSS, KEV, Source, load
 from vulnlake.lake.tables import (
     ASSET_COMPONENT,
     CVE_CHANGE,
@@ -237,8 +237,9 @@ def test_pull_repairs_a_local_lake_that_has_only_sidecars(
     run(tmp_path / "hosted", "extract", "kev")
     run(laptop, "extract", "kev")
 
-    with pytest.raises(SystemExit, match="uv run vulnlake --lake aws pull"):
+    with pytest.raises(SystemExit):
         run(laptop, "load", lake="local")
+    assert "uv run vulnlake --lake aws pull" in capsys.readouterr().err
 
     run(laptop, "pull")
     assert "raw: pulled 1 raw files" in capsys.readouterr().out
@@ -323,10 +324,10 @@ def test_a_table_made_before_the_retry_setting_gets_it_once(
     assert KEV_SNAPSHOT.ensure(catalog).metadata_location == table.metadata_location
 
 
-@pytest.mark.parametrize("load", [load_kev, load_cve])
+@pytest.mark.parametrize("source", [KEV, CVE], ids=["kev", "cve"])
 @pytest.mark.parametrize("same_source", [True, False])
 def test_the_next_run_repairs_a_load_that_lost_to_another(
-    two_writers: tuple[Catalog, Catalog], tmp_path: Path, load: Any, same_source: bool
+    two_writers: tuple[Catalog, Catalog], tmp_path: Path, source: Source, same_source: bool
 ) -> None:
     """With another source, bronze is written, and only the shared manifest is refused."""
     first, second = two_writers
@@ -334,19 +335,45 @@ def test_the_next_run_repairs_a_load_that_lost_to_another(
     save_kev(raw, NOON, [item("CVE-1-1")])
     save_cve_changes(raw, [(NOON, cve_record("CVE-1-1", 5.0))])
     save_epss(raw, NOON, {"CVE-1-1": 0.2})
-    other = load if same_source else load_epss
+    other = source if same_source else EPSS
 
     def meanwhile(_: ManifestEntry) -> None:
-        other(first, raw / "raw")
+        load(first, raw / "raw", other)
 
     with pytest.raises(CommitFailedException):
-        load(second, raw / "raw", fetch=meanwhile)
-    load(second, raw / "raw")
+        load(second, raw / "raw", source, fetch=meanwhile)
+    load(second, raw / "raw", source)
 
-    table = "bronze.kev_snapshot" if load is load_kev else "bronze.cve_change"
-    assert len(rows(first, table)) == 1
+    assert len(rows(first, source.table.name)) == 1
     manifest = first.load_table("ops.manifest").scan().to_arrow()["path"].to_pylist()
     assert len(manifest) == len(set(manifest)) == (1 if same_source else 2)
+
+
+def test_a_load_that_lost_to_another_writer_says_so_and_loads_the_rest(
+    aws: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    data = tmp_path / "data"
+    save_kev(data, NOON, [item("CVE-1-1")])
+    save_epss(data, NOON, {"CVE-1-1": 0.2})
+
+    def meanwhile(_: RemoteRaw, raw_root: Path, entry: ManifestEntry) -> None:
+        if entry.source == "kev":
+            with glue_catalog(BUCKET, REGION) as other:
+                load(other, raw_root, KEV)
+
+    monkeypatch.setattr(RemoteRaw, "fetch", meanwhile)
+    with pytest.raises(SystemExit) as stop:
+        run(data, "load")
+
+    assert stop.value.code == 1
+    assert "CommitFailedException" in caplog.text
+    assert capsys.readouterr().err == "load: failed sources: kev\n"
+    assert len(cloud_rows("bronze.kev_snapshot")) == 1
+    assert len(cloud_rows("bronze.epss_daily")) == 1
 
 
 @pytest.fixture
@@ -383,21 +410,20 @@ def test_a_lost_glue_response_leaves_a_table_that_the_next_run_completes(
 ) -> None:
     save_kev(tmp_path, NOON, [item("CVE-1-1")])
     save_cve_changes(tmp_path, [(NOON, cve_record("CVE-1-1", 5.0))])
-    source = load_kev if table == "bronze.kev_snapshot" else load_cve
-    bronze = "bronze.kev_snapshot" if source is load_kev else "bronze.cve_change"
+    source = KEV if table == KEV.table.name else CVE
     with glue_catalog(BUCKET, REGION) as catalog:
         for definition in DEFINITIONS:  # so that the lost update is the one that adds rows
             definition.ensure(catalog)
         lose_response.append(table.split(".")[1])
         with pytest.raises((ConnectionClosedError, CommitFailedException)):
-            source(catalog, tmp_path / "raw")
+            load(catalog, tmp_path / "raw", source)
     assert not lose_response
 
     assert len(cloud_rows(table)) == 1, "the update was applied, and its files are still there"
 
     with glue_catalog(BUCKET, REGION) as catalog:
-        source(catalog, tmp_path / "raw")
-    assert len(cloud_rows(bronze)) == 1
+        load(catalog, tmp_path / "raw", source)
+    assert len(cloud_rows(source.table.name)) == 1
     assert len(cloud_rows("ops.manifest")) == 1
 
 
@@ -530,6 +556,36 @@ def test_daily_loads_what_arrived_and_names_the_sources_that_failed(
     assert caplog.text.count("ConnectionError: source is down") == len(failing)
     assert len(cloud_rows("bronze.kev_snapshot")) == ("kev" not in failing)
     assert len(cloud_rows("bronze.cve_change")) == ("cve" not in failing)
+    assert dbt_calls == [(("build",), "aws")]
+
+
+def test_daily_builds_after_a_failed_load_and_names_each_failed_source_once(
+    aws: None,
+    daily_sources: None,
+    dbt_calls: list[tuple[tuple[str, ...], str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """KEV can be neither fetched nor loaded. The CVE List has nothing new, and cannot be loaded."""
+    for source in ("kev", "cve"):
+        run(tmp_path / "first", "extract", source)
+    for key in uploaded():
+        if not key.endswith(MANIFEST_SUFFIX):
+            boto3.client("s3").delete_object(Bucket=BUCKET, Key=key)
+    capsys.readouterr()
+
+    def broken(*_: object, **__: object) -> None:
+        raise ConnectionError("source is down")
+
+    monkeypatch.setattr(kev, "extract", broken)
+
+    with pytest.raises(SystemExit) as stop:
+        run(tmp_path / "second", "daily", "--from", str(datetime.now(UTC).date()))
+
+    assert stop.value.code == 1
+    assert capsys.readouterr().err == "daily: failed sources: kev, cve\n"
+    assert len(cloud_rows("bronze.asset_component")) > 0
     assert dbt_calls == [(("build",), "aws")]
 
 

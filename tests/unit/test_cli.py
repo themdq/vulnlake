@@ -2,12 +2,18 @@
 
 import subprocess
 import sysconfig
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 
+import duckdb
 import pytest
 
+from tests.lake import item, save_epss, save_kev
 from vulnlake import cli, http
+from vulnlake.extract import inventory
+
+NOON = datetime(2026, 12, 1, 12, tzinfo=UTC)
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -41,6 +47,30 @@ def test_extract_epss_fails_loudly_when_a_past_day_is_missing(
     assert "epss: no file for 2026-06-15" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("asset", "lockfile", "problem"),
+    [
+        ("id: web, is_exposed: true", "pillow>=10", "not pinned to one version: 'pillow>=10'"),
+        ("is_exposed: true", "pillow==10.0.0", "asset 1: id must be"),
+        ("id: web", "pillow==10.0.0", "asset 1: is_exposed must be"),
+        ("id: web, is_exposed: 'yes'", "pillow==10.0.0", "asset 1: is_exposed must be"),
+    ],
+)
+def test_extract_osv_saves_nothing_from_an_inventory_that_cannot_be_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asset: str, lockfile: str, problem: str
+) -> None:
+    config = tmp_path / "assets.yml"
+    config.write_text(f"assets:\n  - {{{asset}, lockfile: lock.txt}}\n")
+    (tmp_path / "lock.txt").write_text(lockfile)
+    monkeypatch.setattr(inventory, "CONFIG", config)
+    monkeypatch.setattr(http, "post", lambda *_: b'{"results": [{}]}')
+
+    with pytest.raises(ValueError, match=problem):
+        cli.main(["--data-dir", str(tmp_path / "data"), "extract", "osv"])
+
+    assert not (tmp_path / "data").exists()
+
+
 def test_load_reports_files_and_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cli.main(["--data-dir", str(tmp_path), "load"])
 
@@ -48,3 +78,37 @@ def test_load_reports_files_and_rows(tmp_path: Path, capsys: pytest.CaptureFixtu
         f"{source}: loaded 0 files, 0 rows\n"
         for source in ("kev", "cve", "epss", "inventory", "osv")
     )
+
+
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [
+        (True, "uv run vulnlake --lake aws pull"),
+        (False, "kev.json does not match its recorded hash"),
+    ],
+)
+def test_a_source_that_cannot_be_loaded_does_not_hold_back_the_others(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    missing: bool,
+    message: str,
+) -> None:
+    save_kev(tmp_path, NOON, [item("CVE-1-1")])
+    save_epss(tmp_path, NOON, {"CVE-1-1": 0.2})
+    (raw,) = (tmp_path / "raw").rglob("kev.json")
+    if missing:
+        raw.unlink()
+    else:
+        raw.write_bytes(b"{}")
+
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["--data-dir", str(tmp_path), "load"])
+
+    assert stop.value.code == 1
+    printed = capsys.readouterr()
+    assert message in printed.err + caplog.text
+    assert printed.err.endswith("load: failed sources: kev\n")
+    assert "epss: loaded 1 files, 1 rows" in printed.out
+    with duckdb.connect(str(tmp_path / "lake.duckdb"), read_only=True) as connection:
+        assert connection.execute("select count(*) from bronze.epss_daily").fetchone() == (1,)

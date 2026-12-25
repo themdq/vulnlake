@@ -44,7 +44,7 @@ class LoadResult:
 
 
 @dataclass(frozen=True)
-class _Source:
+class Source:
     name: str
     table: TableDefinition
     parse: Callable[[bytes, ManifestEntry], pa.Table]
@@ -57,7 +57,7 @@ class _Source:
     """Set if files may repeat each other's rows. A row that is in bronze is then never replaced."""
 
 
-_KEV = _Source(
+KEV = Source(
     name="kev",
     table=KEV_SNAPSHOT,
     parse=kev.parse,
@@ -67,7 +67,7 @@ _KEV = _Source(
 )
 
 
-_EPSS = _Source(
+EPSS = Source(
     name="epss",
     table=EPSS_DAILY,
     parse=epss.parse,
@@ -78,7 +78,7 @@ _EPSS = _Source(
 )
 
 
-_CVE = _Source(
+CVE = Source(
     name="cve",
     table=CVE_CHANGE,
     parse=cve.parse,
@@ -91,7 +91,7 @@ _CVE = _Source(
 )
 
 
-_INVENTORY = _Source(
+INVENTORY = Source(
     name="inventory",
     table=ASSET_COMPONENT,
     parse=inventory.parse,
@@ -101,7 +101,7 @@ _INVENTORY = _Source(
 )
 
 
-_OSV = _Source(
+OSV = Source(
     name="osv",
     table=OSV_MATCH,
     parse=osv.parse,
@@ -111,27 +111,12 @@ _OSV = _Source(
 )
 
 
-def load_kev(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
-    return _load(catalog, raw_root, _KEV, fetch)
+SOURCES = (KEV, CVE, EPSS, INVENTORY, OSV)
 
 
-def load_epss(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
-    return _load(catalog, raw_root, _EPSS, fetch)
-
-
-def load_cve(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
-    return _load(catalog, raw_root, _CVE, fetch)
-
-
-def load_inventory(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
-    return _load(catalog, raw_root, _INVENTORY, fetch)
-
-
-def load_osv(catalog: Catalog, raw_root: Path, *, fetch: Fetch | None = None) -> LoadResult:
-    return _load(catalog, raw_root, _OSV, fetch)
-
-
-def _load(catalog: Catalog, raw_root: Path, source: _Source, fetch: Fetch | None) -> LoadResult:
+def load(
+    catalog: Catalog, raw_root: Path, source: Source, *, fetch: Fetch | None = None
+) -> LoadResult:
     manifest = MANIFEST.ensure(catalog)
     bronze = source.table.ensure(catalog)
     entries = read_entries(raw_root, source.name)

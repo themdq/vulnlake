@@ -11,7 +11,7 @@ from pyiceberg.catalog import Catalog
 
 from tests.lake import cve_record
 from vulnlake.lake.catalog import local_catalog
-from vulnlake.lake.load import LoadResult, load_cve
+from vulnlake.lake.load import CVE, LoadResult, load
 from vulnlake.raw_store import RawStore
 
 START = datetime(2026, 11, 30, 23, tzinfo=UTC)
@@ -60,7 +60,7 @@ def test_a_change_in_two_files_of_one_load_is_kept_once(tmp_path: Path, catalog:
     save(tmp_path, [1, 2], "run-1")
     save(tmp_path, [2, 3], "run-2")
 
-    assert load_cve(catalog, tmp_path / "raw").files == 2
+    assert load(catalog, tmp_path / "raw", CVE).files == 2
 
     assert rows(catalog) == [
         ("c1", "CVE-1-1", "run-1"),
@@ -75,10 +75,10 @@ def test_a_change_already_in_bronze_is_skipped(
 ) -> None:
     for number, commits in enumerate(order):
         save(tmp_path, commits, f"run-{number}")
-        load_cve(catalog, tmp_path / "raw")
+        load(catalog, tmp_path / "raw", CVE)
 
     assert [commit for commit, _, _ in rows(catalog)] == ["c1", "c2", "c3"]
-    assert load_cve(catalog, tmp_path / "raw") == LoadResult(files=0, rows=0)
+    assert load(catalog, tmp_path / "raw", CVE) == LoadResult(files=0, rows=0)
 
 
 def test_a_file_that_starts_in_an_earlier_month_is_matched_too(
@@ -87,7 +87,7 @@ def test_a_file_that_starts_in_an_earlier_month_is_matched_too(
     save(tmp_path, [0], "run-1")  # November
     save(tmp_path, [0, 1], "run-2")  # December
 
-    load_cve(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", CVE)
 
     assert [commit for commit, _, _ in rows(catalog)] == ["c0", "c1"]
 
@@ -97,22 +97,22 @@ def test_a_shorter_file_with_the_same_last_commit_removes_nothing(
 ) -> None:
     """Three loads, because each file arrives alone. c1 must outlive the file it came from."""
     save(tmp_path, [1, 2, 3], "run-1")
-    load_cve(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", CVE)
     save(tmp_path, [1], "run-2")
-    load_cve(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", CVE)
     save(tmp_path, [2, 3], "run-3")
-    load_cve(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", CVE)
 
     assert [commit for commit, _, _ in rows(catalog)] == ["c1", "c2", "c3"]
 
 
 def test_reloading_after_a_crash_changes_nothing(tmp_path: Path, catalog: Catalog) -> None:
     save(tmp_path, [1, 2], "run-1")
-    load_cve(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", CVE)
     before = rows(catalog)
     catalog.drop_table("ops.manifest")  # as if the load had stopped before it recorded the file
 
-    assert load_cve(catalog, tmp_path / "raw") == LoadResult(files=1, rows=2)
+    assert load(catalog, tmp_path / "raw", CVE) == LoadResult(files=1, rows=2)
 
     assert rows(catalog) == before
 
@@ -122,6 +122,6 @@ def test_different_content_for_one_change_is_not_hidden(tmp_path: Path, catalog:
     save(tmp_path, [1], "run-1")
     save(tmp_path, [1, 2], "run-2", blob="other")
 
-    load_cve(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", CVE)
 
     assert [commit for commit, _, _ in rows(catalog)] == ["c1", "c1", "c2"]
