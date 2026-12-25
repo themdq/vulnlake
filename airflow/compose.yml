@@ -68,7 +68,17 @@ services:
     ports: ["127.0.0.1:8080:8080"]
     mem_limit: 1g
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=5)"]
+      # Airflow answers 200 even when a part is down, so read what it says about each one.
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import json, urllib.request
+          url = "http://127.0.0.1:8080/api/v2/monitor/health"
+          parts = json.load(urllib.request.urlopen(url, timeout=5))
+          for part in ("metadatabase", "scheduler", "dag_processor"):
+              assert parts[part]["status"] == "healthy", part
       interval: 30s
       timeout: 10s
       start_period: 90s

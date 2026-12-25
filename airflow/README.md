@@ -10,11 +10,11 @@
 The code reaches the server over SSH, from the commit you are on:
 
 ```
-git archive HEAD | ssh SERVER 'mkdir -p ~/vulnlake && tar -x -C ~/vulnlake'
+git archive HEAD | ssh SERVER 'mkdir -p ~/vulnlake && cd ~/vulnlake && rm -rf src dbt config airflow/dags && tar -x'
 ssh SERVER 'cd ~/vulnlake && airflow/make_secrets.sh && docker compose -f airflow/compose.yml up -d --build'
 ```
 
-Not during a run: a restart of the scheduler ends the task that is running. `make_secrets.sh` keeps secrets that exist.
+Not during a run: a restart of the scheduler ends the task that is running. The old code is removed first, because `tar` would keep files that git no longer has, such as a renamed DAG. `make_secrets.sh` keeps secrets that exist.
 
 ## Log in
 Inside the tailnet, once per server (it survives a restart):
@@ -28,6 +28,19 @@ Then open `http://SERVER.TAILNET.ts.net:8080`, by name and not by IP address. Pl
 Without Tailscale, use a tunnel, `ssh -N -L 8080:127.0.0.1:8080 SERVER`, and open http://localhost:8080.
 
 Log in as `admin`. The password is on the server, in `~/vulnlake/airflow/secrets/ui-passwords.json`.
+
+## Health
+`docker compose -f airflow/compose.yml ps` shows `api-server` as unhealthy if the scheduler or the DAG processor stops answering. Docker does not restart it for that.
+
+## Clean up
+Task logs are kept for ever, and each update leaves the old image behind. Now and then:
+
+```
+docker compose -f airflow/compose.yml exec scheduler find /home/airflow/airflow/logs -type f -mtime +30 -delete
+docker image prune
+```
+
+`docker image prune` covers every site on the server, but removes only images without a name that nothing uses.
 
 ## Stop
 `docker compose -f airflow/compose.yml down` keeps the lake and the run history. With `-v` it deletes both.

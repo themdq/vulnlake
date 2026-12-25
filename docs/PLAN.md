@@ -69,7 +69,7 @@ BOD table: load `data/json/decision_tables/cisa/cisa_bod_26_04_1_0_0.json` from 
 
 ## Repo structure
 - `src/vulnlake/`: `extract/`, `parse/`, `lake/` (catalog, tables, loads), `raw_store.py`, `manifest.py`, `cli.py`
-- `dbt/`: `models/silver`, `models/gold`, `macros/as_of.sql`, `tests/`, `seeds/`
+- `dbt/`: `models/silver`, `models/gold`, `macros/as_of.sql`, `tests/`
 - `config/rules/v1.yml` (frozen signal rules), `config/bod.yml` (clock and missing-SSVC default), `config/assets.yml` (inventory)
 - `tests/unit`, `tests/integration`, `tests/fixtures`; `infra/` (Terraform); `apps/dashboard` (Streamlit), `apps/api` (Go); `airflow/`; `docs/`; `.github/workflows/`
 
@@ -80,10 +80,10 @@ BOD table: load `data/json/decision_tables/cisa/cisa_bod_26_04_1_0_0.json` from 
 - `mmh3` (needed by dbt-athena) has no usable wheel for 3.13 or 3.14, so it compiles at install and needs a C++ compiler. It built cleanly here.
 - Airflow officially supports 3.14 and its dependencies resolve there. It gets its own environment.
 - Keep PyArrow below 27, because Streamlit 1.69 requires it.
-- Go API: `duckdb-go` v2.20001.0, which bundles the same DuckDB 2.0.1. It needs cgo, so a C compiler. Your Go is 1.25.5 and the latest is 1.27.5, so upgrade before Milestone 7. I have not built the API.
+- Go API: `duckdb-go` v2.20001.0, which bundles the same DuckDB 2.0.1. It needs cgo, so a C compiler. Your Go is 1.25.5 and the latest is 1.27.5, so upgrade before Milestone 7. The API was built later, in Milestone 7.
 
 ## Milestone 1: KEV and EPSS, local (about 22 h, weeks 1 to 3)
-Built on 2026-12-24. Every local acceptance check below passed on live data. The CI run is pending the first push.
+Built on 2026-12-24. Every local acceptance check below passed on live data. CI runs on every push to `main` and every pull request.
 - **1.1 Skeleton, 2 h.** Files: `pyproject.toml`, `.python-version`, `uv.lock`, `ci.yml`, `cli.py`. Tests: CLI smoke test. Accept: a clean install plus ruff, mypy and pytest pass on 3.14 in CI.
 - **1.2 Raw store and manifest, 3 h.** Files: `raw_store.py`, `manifest.py`. Tests: refuses to overwrite, rerun gets a new `run_id`, hash matches. Accept: two runs leave two files and one marked current.
 - **1.3 KEV history extractor, 3 h.** Files: `extract/kev.py`. Tests: invalid JSON is quarantined, a network failure leaves no partial file. Accept: all 368 commits up to `2907ab2` are recorded, 1 of them quarantined.
@@ -106,7 +106,7 @@ Built on 2026-12-24. Every local acceptance check below passed on live data. The
   - Built on 2026-12-24, before Milestone 4, because it needs no AWS. 127 CVEs in 24 packages become 24 ordered upgrades, 1 overdue. All 127 deadlines matched a separate calculation from the raw files. Example: `docs/worklist-superset.md`.
   - `gold.cve_signal` covers only CVEs matched to an asset. Every CVE on every day would be about 75 million rows that nothing reads.
 - **6. Airflow, dashboard, README, final number (8 h, weeks 11 to 12).** Done: 7 unattended days, a real cost table, and the post-freeze result published.
-  - The Parquet extract, dashboard and README were built on 2026-12-24. The Airflow DAG is built, tested and ran once by hand on live data. Still open: a server to run it on, the 7 unattended days, the cost table (needs AWS) and the final number (late March 2027).
+  - The Parquet extract, dashboard and README were built on 2026-12-24. The Airflow DAG is built, tested and ran once by hand on live data. It runs on a server on AWS since 2026-12-25, and on a shared server with its own local lake. Still open: the 7 unattended days, the cost table (needs AWS) and the final number (late March 2027).
 - Milestones 1 to 6 total 72 h of about 84 h, which leaves 12 h of slack.
 - **7. Go API (optional, after week 12, not in the 72 h).**
   - Read-only, over the Parquet extract. `GET /v1/cves/{id}?as_of=`, `GET /v1/assets/{id}/worklist?as_of=`, `GET /v1/backtest`, `GET /healthz`. It serves dates in the extract and never recomputes a tier or deadline, so the rules live only in dbt.
