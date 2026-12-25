@@ -17,15 +17,17 @@ as_airflow() {
   runuser -u "$RUN_AS" -- env HOME="$BASE" PATH=/usr/local/bin:/usr/bin:/bin "$@"
 }
 
-# This script runs on the first boot only, so a passing problem must not end it.
+# This script runs on the first boot only, so a passing problem must not end it. If every
+# attempt fails, the status is that of the last one.
 retry() {
-  local attempt
+  local attempt status
   for attempt in {1..30}; do
     "$@" && return 0
+    status=$?
     echo "attempt $attempt of 30 failed: $*" >&2
     sleep 20
   done
-  return 1
+  return "$status"
 }
 
 add_swap() {

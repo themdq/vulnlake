@@ -55,19 +55,25 @@ def test_the_account_comes_from_repository_variables(job: dict[str, Any]) -> Non
     settings = step(job, "aws-actions/configure-aws-credentials")
     assert settings["role-to-assume"] == "${{ vars.AWS_ROLE_ARN }}"
     assert settings["aws-region"] == "${{ vars.AWS_REGION || 'us-east-1' }}"
-    assert job["steps"][-1]["env"] == {"VULNLAKE_BUCKET": "${{ vars.VULNLAKE_BUCKET }}"}
+    assert job["steps"][-2]["env"] == {"VULNLAKE_BUCKET": "${{ vars.VULNLAKE_BUCKET }}"}
 
 
-def test_the_run_is_last_and_ends_before_its_credentials(job: dict[str, Any]) -> None:
-    before, last = job["steps"][-2:]
+def test_the_run_starts_right_after_sign_in_and_ends_before_its_credentials(
+    job: dict[str, Any],
+) -> None:
+    before, run = job["steps"][-3:-1]  # only the cache is saved after it
     assert before["uses"].startswith("aws-actions/configure-aws-credentials@")
-    assert last["run"] == "uv run vulnlake --lake aws daily"
-    assert last["timeout-minutes"] * 60 < before["with"]["role-duration-seconds"] <= 3600
-    assert job["timeout-minutes"] > last["timeout-minutes"]
+    assert run["run"] == "uv run vulnlake --lake aws daily"
+    assert run["timeout-minutes"] * 60 < before["with"]["role-duration-seconds"] <= 3600
+    assert job["timeout-minutes"] > run["timeout-minutes"]
 
 
-def test_the_source_cache_is_kept_between_runs(job: dict[str, Any]) -> None:
-    settings = step(job, "actions/cache")
+def test_the_source_cache_is_kept_between_runs_even_failed_ones(job: dict[str, Any]) -> None:
+    settings = step(job, "actions/cache/restore")
+    last = job["steps"][-1]
+    assert last["uses"].startswith("actions/cache/save@")
+    assert last["if"] == "always()"
+    assert last["with"] == {"path": settings["path"], "key": settings["key"]}
     assert settings["path"] == "data/cache"
     # A key is never overwritten, so each run saves its own and starts from the newest.
     assert "${{ github.run_id }}" in settings["key"]

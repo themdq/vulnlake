@@ -30,7 +30,7 @@ jobs:
       - run: uv sync --locked
       # Clones of the KEV and CVE List repositories, about 1.1 GB. Raw files are not cached:
       # the run pulls their manifests from S3 and fetches only what it needs.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/cache
           key: sources-${{ github.run_id }}
@@ -45,3 +45,9 @@ jobs:
         timeout-minutes: 55
         env:
           VULNLAKE_BUCKET: ${{ vars.VULNLAKE_BUCKET }}
+      # Also after a failure, so that the next run does not download it all again.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always()
+        with:
+          path: data/cache
+          key: sources-${{ github.run_id }}
