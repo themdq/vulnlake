@@ -329,13 +329,16 @@ def _dbt(args: argparse.Namespace) -> None:
 def _backtest(args: argparse.Namespace) -> None:
     if not args.no_fetch:
         _daily(args)
-    report = backtest.write_report(
-        database=args.database,
-        raw_root=args.raw_root,
-        folder=args.output,
-        rules=dbt.load_rules(),
-        last=_yesterday(),
-    )
+    try:
+        report = backtest.write_report(
+            database=args.database,
+            raw_root=args.raw_root,
+            folder=args.output,
+            rules=dbt.load_rules(),
+            last=_yesterday(),
+        )
+    except backtest.MissingScoresError as error:
+        sys.exit(str(error))
     print(f"backtest: wrote {report}")
 
 

@@ -15,6 +15,10 @@ _COUNTED = "as_of_date between $first and $last and kev_known_at < $known_before
 """The listings of a period that were public by the end of the run."""
 
 
+class MissingScoresError(LookupError):
+    """Some counted listings were judged without EPSS scores."""
+
+
 @dataclass(frozen=True)
 class Result:
     rule: str
@@ -224,7 +228,7 @@ def write_report(
     first: date = rules["backtest"]["first_listing_day"]
     with duckdb.connect(str(database), read_only=True) as connection:
         if gaps := days_without_epss(connection, rules, last):
-            raise LookupError(
+            raise MissingScoresError(
                 "backtest: not written. These days have KEV listings but no EPSS file for the day "
                 f"before: {', '.join(map(str, gaps))}. Run `vulnlake daily`. If FIRST never "
                 "publishes the file, a person must decide what to do with those listings"
