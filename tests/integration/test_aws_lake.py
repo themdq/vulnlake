@@ -16,6 +16,10 @@ from typing import Any
 import boto3
 import pyarrow as pa
 import pytest
+from botocore.exceptions import ConnectionClosedError
+from botocore.httpsession import URLLib3Session
+from moto.glue.exceptions import GlueClientError
+from moto.glue.responses import GlueResponse
 from moto.server import ThreadedMotoServer
 from pyiceberg import catalog as pyiceberg_catalog
 from pyiceberg.catalog import Catalog
@@ -343,6 +347,58 @@ def test_the_next_run_repairs_a_load_that_lost_to_another(
     assert len(rows(first, table)) == 1
     manifest = first.load_table("ops.manifest").scan().to_arrow()["path"].to_pylist()
     assert len(manifest) == len(set(manifest)) == (1 if same_source else 2)
+
+
+@pytest.fixture
+def lose_response(aws: None, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Name a Glue table here, and its next update is applied but looks like a broken connection."""
+    armed: list[str] = []
+    update_table, send = GlueResponse.update_table, URLLib3Session.send
+
+    def checked_update(self: GlueResponse) -> Any:
+        """moto ignores VersionId. Glue refuses an update that names an older version."""
+        name = self._get_param("TableInput")["Name"]
+        table = self.glue_backend.get_table(self._get_param("DatabaseName"), name)
+        if str(self._get_param("VersionId")) != str(table.as_dict()["VersionId"]):
+            raise GlueClientError("ConcurrentModificationException", "stale version")
+        return update_table(self)
+
+    def lossy_send(self: URLLib3Session, request: Any) -> Any:
+        response = send(self, request)
+        if b"UpdateTable" in request.headers.get("X-Amz-Target", b""):
+            name = json.loads(request.body)["TableInput"]["Name"]
+            if name in armed:
+                armed.remove(name)
+                raise ConnectionClosedError(endpoint_url=request.url)
+        return response
+
+    monkeypatch.setattr(GlueResponse, "update_table", checked_update)
+    monkeypatch.setattr(URLLib3Session, "send", lossy_send)
+    return armed
+
+
+@pytest.mark.parametrize("table", ["bronze.cve_change", "bronze.kev_snapshot", "ops.manifest"])
+def test_a_lost_glue_response_leaves_a_table_that_the_next_run_completes(
+    lose_response: list[str], tmp_path: Path, table: str
+) -> None:
+    save_kev(tmp_path, NOON, [item("CVE-1-1")])
+    save_cve_changes(tmp_path, [(NOON, cve_record("CVE-1-1", 5.0))])
+    source = load_kev if table == "bronze.kev_snapshot" else load_cve
+    bronze = "bronze.kev_snapshot" if source is load_kev else "bronze.cve_change"
+    with glue_catalog(BUCKET, REGION) as catalog:
+        for definition in DEFINITIONS:  # so that the lost update is the one that adds rows
+            definition.ensure(catalog)
+        lose_response.append(table.split(".")[1])
+        with pytest.raises((ConnectionClosedError, CommitFailedException)):
+            source(catalog, tmp_path / "raw")
+    assert not lose_response
+
+    assert len(cloud_rows(table)) == 1, "the update was applied, and its files are still there"
+
+    with glue_catalog(BUCKET, REGION) as catalog:
+        source(catalog, tmp_path / "raw")
+    assert len(cloud_rows(bronze)) == 1
+    assert len(cloud_rows("ops.manifest")) == 1
 
 
 def test_a_crash_between_push_and_load_is_recovered_on_another_machine(
