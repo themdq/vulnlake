@@ -1,6 +1,7 @@
 """The Parquet extract, and the dashboard that reads only that."""
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 from shutil import copytree
@@ -10,7 +11,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from tests.integration.test_backtest import lake as backtest_lake  # noqa: F401
-from vulnlake import backtest, dbt, extract_parquet, worklist
+from vulnlake import backtest, cli, dbt, extract_parquet, worklist
 from vulnlake.parse.inventory import purl
 
 APP = Path("apps/dashboard/app.py").resolve()
@@ -111,11 +112,11 @@ def test_a_worklist_clears_when_nothing_is_left(extract: Path) -> None:
     assert "deadlines" not in text
 
 
-def test_an_asset_that_left_the_inventory_is_an_error_and_not_an_empty_worklist(
+def test_an_asset_without_packages_is_an_error_and_not_an_empty_worklist(
     extract: Path,
 ) -> None:
     with extract_parquet.connect(extract) as connection:
-        with pytest.raises(LookupError, match="not in the inventory on 2026-07-05"):
+        with pytest.raises(LookupError, match="no packages in the inventory on 2026-07-05"):
             worklist.read(connection, "gone", TIERS)
         with pytest.raises(LookupError, match="no worklist for 'gone' on 2026-07-04"):
             worklist.read(connection, "gone", TIERS, as_of=date(2026, 7, 4))
@@ -199,13 +200,13 @@ def test_dashboard_shows_when_nothing_is_left(app: AppTest) -> None:
     assert not [t for t in app.dataframe if "Package" in t.value.columns]
 
 
-def test_dashboard_says_that_an_asset_left_the_inventory(app: AppTest) -> None:
+def test_dashboard_says_that_an_asset_has_no_packages_now(app: AppTest) -> None:
     assert not app.warning
     app.selectbox[0].set_value("gone").run()
     assert not app.exception
     assert app.selectbox[1].options == ["2026-07-03", "2026-07-02"]
     (warning,) = app.warning
-    assert "not in the inventory on 2026-07-05" in warning.value
+    assert "no packages in the inventory on 2026-07-05" in warning.value
 
 
 @pytest.mark.parametrize(
@@ -230,6 +231,26 @@ def test_dashboard_says_why_there_is_no_worklist(
     app.run()
     assert not app.exception
     assert [text in info.value for info in app.info] == [True]
+
+
+def test_an_extract_from_older_code_says_what_to_run(
+    app: AppTest,
+    extract: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = copytree(extract, tmp_path / "extract")
+    (folder / "silver.asset_component.parquet").unlink()
+    message = r"no silver\.asset_component.*vulnlake build"
+
+    with pytest.raises(SystemExit, match=message):
+        cli.main(["--data-dir", str(tmp_path), "worklist", "web"])
+
+    monkeypatch.setenv("VULNLAKE_EXTRACT", str(folder))
+    app.run()
+    assert not app.exception
+    (error,) = app.error
+    assert re.search(message, error.value)
 
 
 def test_dashboard_never_shows_a_rate_without_interval_workload_and_caveat(app: AppTest) -> None:

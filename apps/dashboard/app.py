@@ -33,7 +33,7 @@ def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> No
     asset = left.selectbox("Asset", sorted(days, key=lambda name: days[name][0] != newest))
     day = right.selectbox("As of 00:00 UTC on", days[asset])
     if days[asset][0] != newest:
-        st.warning(f"{asset} is not in the inventory on {newest}. This is an older list.")
+        st.warning(f"{asset} has no packages in the inventory on {newest}. This is an older list.")
     work = worklist.read(connection, asset, tiers, as_of=day)
 
     cves = [cve for package in work.packages for cve in package.cves.values()]
@@ -209,8 +209,13 @@ def main() -> None:
     if not EXTRACT.is_dir():
         st.error(f"There is no extract in {EXTRACT}. Run `uv run vulnlake daily` first.")
         return
+    try:
+        extract = extract_parquet.connect(EXTRACT)
+    except extract_parquet.MissingTableError as error:
+        st.error(str(error))
+        return
     tiers = [tier["name"] for tier in dbt.load_rules()["tiers"]]
-    with extract_parquet.connect(EXTRACT) as connection:
+    with extract as connection:
         today = datetime.now(UTC).date()
         work, test, past = st.tabs(["What to fix", "Backtest", "What was known"])
         with work:
