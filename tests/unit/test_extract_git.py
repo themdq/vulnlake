@@ -1,13 +1,14 @@
 """Fetching into the cached clone, after an earlier fetch was killed."""
 
 import fcntl
+import subprocess
 from datetime import date
 from pathlib import Path
 
 import pytest
 
 from tests.git_upstream import GitUpstream
-from vulnlake.extract.git import GUARD, REF, SourceUnavailableError, fetch, git
+from vulnlake.extract.git import GUARD, REF, SourceUnavailableError, fetch, git, read_blobs
 
 
 @pytest.fixture
@@ -49,3 +50,23 @@ def test_a_fetch_that_is_still_running_is_left_alone(upstream: GitUpstream, tmp_
             fetch(clone, upstream.url)
 
     assert lock.exists()
+
+
+def test_a_killed_init_does_not_block_later_fetches(upstream: GitUpstream, tmp_path: Path) -> None:
+    clone = tmp_path / "source.git"
+    clone.mkdir()
+    (clone / "config.lock").touch()
+
+    fetch(clone, upstream.url)
+
+    assert git(clone, "rev-parse", REF)
+
+
+def test_a_failed_git_command_says_why(tmp_path: Path) -> None:
+    with pytest.raises(subprocess.CalledProcessError, match="cannot change to"):
+        git(tmp_path / "missing", "rev-parse", "HEAD")
+
+
+def test_a_failed_read_of_many_files_says_why(tmp_path: Path) -> None:
+    with pytest.raises(subprocess.CalledProcessError, match="cannot change to"):
+        list(read_blobs(tmp_path / "missing", ["0" * 40]))
