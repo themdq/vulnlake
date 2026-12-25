@@ -368,3 +368,20 @@ def test_aws_needs_a_bucket(
 
     with pytest.raises(SystemExit, match="set VULNLAKE_BUCKET"):
         run(tmp_path, *command)
+
+
+@pytest.mark.parametrize("command", [["load"], ["daily"], ["extract", "kev"]])
+def test_commands_that_write_bronze_refuse_a_schema_prefix(
+    command: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only dbt knows the prefix, so these would write to the real bronze."""
+
+    def reached(*_: object) -> None:
+        raise AssertionError("AWS was reached")
+
+    monkeypatch.setattr(cli, "_remote", reached)
+    monkeypatch.setenv("VULNLAKE_BUCKET", BUCKET)
+    monkeypatch.setenv("VULNLAKE_SCHEMA_PREFIX", "dev_0123abcd_")
+
+    with pytest.raises(SystemExit, match=f"{command[0]}: unset VULNLAKE_SCHEMA_PREFIX"):
+        run(tmp_path, *command)

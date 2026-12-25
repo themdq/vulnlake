@@ -112,6 +112,12 @@ def _check_aws(args: argparse.Namespace) -> None:
     needs_bucket = ("extract", "load", "build", "daily", "as-of", "dbt")
     if args.command not in (*needs_bucket, "check-sources"):
         sys.exit(f"{args.command}: not available on aws yet")
+    writes_bronze = args.command in ("extract", "load", "daily")
+    if writes_bronze and os.environ.get("VULNLAKE_SCHEMA_PREFIX"):
+        sys.exit(
+            f"{args.command}: unset VULNLAKE_SCHEMA_PREFIX. Only dbt uses it, "
+            "so this would write to the real bronze"
+        )
     if args.command in needs_bucket and not os.environ.get("VULNLAKE_BUCKET"):
         sys.exit("--lake aws: set VULNLAKE_BUCKET to the name of the bucket")
 

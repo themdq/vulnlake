@@ -2,6 +2,18 @@
 
 Run it with AWS credentials and VULNLAKE_TEST_BUCKET, the bucket from infra/. Each lake gets
 its own databases and S3 folders, whose names start with `dev_<8 hex>_`, and removes them.
+
+A run that is killed or interrupted can leave some behind, and an Athena query that had already
+started can still write after the clean-up. Wait a few minutes, then look for leftovers:
+
+    aws glue get-databases --query "DatabaseList[?starts_with(Name, 'dev_')].Name"
+    aws s3api list-object-versions --bucket <bucket> --prefix warehouse/dev_ \
+        --query "[Versions, DeleteMarkers][][].Key"
+
+Remove them, one prefix at a time, from the repository root:
+
+    uv run python -c "from pathlib import Path; from tests.integration.test_athena import \
+        AthenaLake; AthenaLake('<bucket>', 'dev_<8 hex>_', Path()).remove()"
 """
 
 import json
@@ -12,11 +24,14 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import boto3
 import duckdb
 import pyarrow as pa
 import pytest
+from botocore.client import BaseClient
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from tests.aws import BUCKET, REGION, fake_credentials
@@ -78,22 +93,38 @@ class AthenaLake:
         return target
 
     def remove(self) -> None:
-        """Delete everything with this prefix, and nothing else."""
+        """Delete everything with this prefix, and nothing else. Try it all, then report."""
         if not re.fullmatch(r"dev_[0-9a-f]{8}_", self.prefix):
             raise ValueError(f"not a test prefix: {self.prefix!r}")
+        errors: list[Exception] = []
+        glue = boto3.client("glue", region_name=self.region())
+        names: list[str] = []
         try:
-            glue = boto3.client("glue", region_name=self.region())
             for page in glue.get_paginator("get_databases").paginate():
-                for name in (database["Name"] for database in page["DatabaseList"]):
-                    if name.startswith(self.prefix):
-                        for found in glue.get_paginator("get_tables").paginate(DatabaseName=name):
-                            for table in found["TableList"]:
-                                glue.delete_table(DatabaseName=name, Name=table["Name"])
-                        glue.delete_database(Name=name)
-        finally:
+                names += [database["Name"] for database in page["DatabaseList"]]
+        except Exception as error:
+            errors.append(error)
+        for name in names:
+            if not name.startswith(self.prefix):
+                continue
+            try:
+                for found in glue.get_paginator("get_tables").paginate(DatabaseName=name):
+                    for table in found["TableList"]:
+                        glue.delete_table(DatabaseName=name, Name=table["Name"])
+                glue.delete_database(Name=name)
+            except Exception as error:
+                errors.append(error)
+        try:
             # Every version, because the bucket keeps old ones.
             bucket = boto3.resource("s3", region_name=self.region()).Bucket(self.bucket)
-            bucket.object_versions.filter(Prefix=f"warehouse/{self.prefix}").delete()
+            versions = bucket.object_versions.filter(Prefix=f"warehouse/{self.prefix}")
+            for response in versions.delete():
+                # Objects that could not be deleted are listed here, and boto3 does not raise.
+                errors += [RuntimeError(f"not deleted: {e}") for e in response.get("Errors", [])]
+        except Exception as error:
+            errors.append(error)
+        if errors:
+            raise ExceptionGroup(f"{self.prefix} is not fully removed", errors)
 
 
 @contextmanager
@@ -205,3 +236,39 @@ def test_cleaning_up_touches_only_its_own_prefix(
         ]
         with pytest.raises(ValueError, match="not a test prefix"):
             replace(mine, prefix="").remove()
+
+
+@pytest.mark.parametrize("glue_fails", [False, True])
+def test_a_failed_clean_up_is_reported_after_trying_everything(
+    glue_fails: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """S3 reports an object it could not delete with HTTP 200, and boto3 does not raise."""
+    fake_credentials(monkeypatch, tmp_path)
+    lake = AthenaLake(BUCKET, "dev_01234567_", tmp_path)
+    stuck = f"{lake.prefix}bronze"  # the first one listed
+    real_call = BaseClient._make_api_call  # type: ignore[attr-defined]  # stubs hide it
+
+    def call(client: BaseClient, operation: str, values: dict[str, Any]) -> Any:
+        if glue_fails and operation == "DeleteDatabase" and values["Name"] == stuck:
+            raise ClientError({"Error": {"Code": "Denied", "Message": "glue says no"}}, operation)
+        if operation == "DeleteObjects":
+            key = values["Delete"]["Objects"][0]["Key"]
+            return {"Errors": [{"Key": key, "Code": "AccessDenied", "Message": "s3 says no"}]}
+        return real_call(client, operation, values)
+
+    with mock_aws():
+        glue, s3 = boto3.client("glue"), boto3.client("s3")
+        s3.create_bucket(Bucket=BUCKET)
+        lake.create()
+        s3.put_object(Bucket=BUCKET, Key=f"warehouse/{lake.prefix}dbt/f", Body=b"x")
+        monkeypatch.setattr(BaseClient, "_make_api_call", call)
+
+        with pytest.raises(ExceptionGroup) as failure:
+            lake.remove()
+
+        messages = [str(error) for error in failure.value.exceptions]
+        assert f"warehouse/{lake.prefix}dbt/f" in messages[-1]
+        assert "AccessDenied" in messages[-1]
+        assert ["glue says no" in message for message in messages[:-1]] == [True] * glue_fails
+        left = [found["Name"] for found in glue.get_databases()["DatabaseList"]]
+        assert left == [stuck] * glue_fails
