@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 770" width="1240" height="770" role="img" aria-label="Four public sources are saved as raw files, loaded into bronze, built into silver and gold, and read by the as-of command, the backtest report and a Parquet extract for the dashboard and API. The same commands run on a local lake and an AWS lake.">
+<style>text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,"DejaVu Sans",sans-serif;font-size:13px;fill:#3d4650}
+.bg{fill:#fff}.b{fill:#f6f8fa;stroke:#8b949e}.g{fill:#fff;stroke:#8b949e;stroke-dasharray:5 4}.p{fill:#e3effc;stroke:#1f6fc5;stroke-width:1.5}
+.l{fill:none;stroke:#57606a;stroke-width:1.5}.r{stroke:#d0d7de}.ah{fill:#57606a}
+.h{font-weight:600;font-size:14px;fill:#1b1f24}.title{font-weight:600;font-size:22px;fill:#1b1f24}
+.s{font-weight:600;font-size:12px;letter-spacing:.06em;fill:#57606a}.k{font-size:12px;font-style:italic;fill:#57606a}
+@media (prefers-color-scheme:dark){text{fill:#b7bfc8}.bg{fill:#0d1117}.b{fill:#161b22;stroke:#6e7681}.g{fill:#0d1117;stroke:#6e7681}
+.p{fill:#10263f;stroke:#4c9aed}.l{stroke:#9198a1}.r{stroke:#30363d}.ah{fill:#9198a1}.h,.title{fill:#e6edf3}.s,.k{fill:#9198a1}}</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" class="ah"/></marker></defs>
+<rect width="1240" height="770" class="bg"/>
+<text x="30" y="42" class="title" text-anchor="start">Exploit-Risk Lakehouse</text>
+<text x="30" y="66" class="t" text-anchor="start">Each step is one vulnlake command. Rows keep the time they became public, so any past day can be replayed.</text>
+<text x="30" y="108" class="s" text-anchor="start">PUBLIC SOURCES</text>
+<rect x="30" y="120" width="200" height="62" rx="6" class="b"/>
+<text x="44" y="145" class="h" text-anchor="start">CISA KEV</text>
+<text x="44" y="165" class="t" text-anchor="start">git history</text>
+<rect x="30" y="196" width="200" height="62" rx="6" class="b"/>
+<text x="44" y="221" class="h" text-anchor="start">CVE List</text>
+<text x="44" y="241" class="t" text-anchor="start">git history, from June 2026</text>
+<rect x="30" y="272" width="200" height="62" rx="6" class="b"/>
+<text x="44" y="297" class="h" text-anchor="start">EPSS</text>
+<text x="44" y="317" class="t" text-anchor="start">one file per day</text>
+<rect x="30" y="348" width="200" height="62" rx="6" class="b"/>
+<text x="44" y="373" class="h" text-anchor="start">OSV.dev</text>
+<text x="44" y="393" class="t" text-anchor="start">matches for the inventory</text>
+<rect x="30" y="438" width="200" height="62" rx="6" class="g"/>
+<text x="44" y="463" class="h" text-anchor="start">Inventory</text>
+<text x="44" y="483" class="t" text-anchor="start">config/assets.yml</text>
+<polyline points="130,438 130,413" class="l" marker-end="url(#a)"/>
+<text x="140" y="430" class="k" text-anchor="start">packages</text>
+<text x="350" y="108" class="s" text-anchor="start">RAW</text>
+<rect x="350" y="120" width="170" height="290" rx="6" class="b"/>
+<text x="364" y="145" class="h" text-anchor="start">Raw files</text>
+<text x="364" y="165" class="t" text-anchor="start">never changed</text>
+<text x="364" y="183" class="t" text-anchor="start"></text>
+<text x="364" y="201" class="t" text-anchor="start">Each has a manifest:</text>
+<text x="364" y="219" class="t" text-anchor="start">hash, run_id, and</text>
+<text x="364" y="237" class="t" text-anchor="start">known_at, the time it</text>
+<text x="364" y="255" class="t" text-anchor="start">became public</text>
+<text x="364" y="273" class="t" text-anchor="start"></text>
+<text x="364" y="291" class="t" text-anchor="start">Unreadable files are</text>
+<text x="364" y="309" class="t" text-anchor="start">kept, but not loaded</text>
+<polyline points="230,151 290,151" class="l"/>
+<polyline points="230,227 290,227" class="l"/>
+<polyline points="230,303 290,303" class="l"/>
+<polyline points="230,379 290,379" class="l"/>
+<polyline points="290,151 290,379" class="l"/>
+<polyline points="290,265 347,265" class="l" marker-end="url(#a)"/>
+<text x="290" y="140" class="k" text-anchor="middle">extract</text>
+<polyline points="230,469 435,469 435,413" class="l" marker-end="url(#a)"/>
+<text x="332" y="462" class="k" text-anchor="middle">saved as a raw file too</text>
+<text x="620" y="108" class="s" text-anchor="start">LAKE</text>
+<rect x="620" y="120" width="240" height="72" rx="6" class="b"/>
+<text x="634" y="145" class="h" text-anchor="start">Bronze</text>
+<text x="634" y="165" class="t" text-anchor="start">Iceberg tables, one row per</text>
+<text x="634" y="183" class="t" text-anchor="start">change, score or match</text>
+<rect x="620" y="232" width="240" height="72" rx="6" class="b"/>
+<text x="634" y="257" class="h" text-anchor="start">Silver</text>
+<text x="634" y="277" class="t" text-anchor="start">full history of every CVE,</text>
+<text x="634" y="295" class="t" text-anchor="start">KEV entry and match</text>
+<rect x="620" y="344" width="240" height="90" rx="6" class="p"/>
+<text x="634" y="369" class="h" text-anchor="start">Gold</text>
+<text x="634" y="389" class="t" text-anchor="start">risk tiers, patch deadlines,</text>
+<text x="634" y="407" class="t" text-anchor="start">backtest. History is read only</text>
+<text x="634" y="425" class="t" text-anchor="start">as of a cutoff: no hindsight</text>
+<polyline points="520,156 617,156" class="l" marker-end="url(#a)"/>
+<text x="568" y="147" class="k" text-anchor="middle">load</text>
+<polyline points="740,192 740,229" class="l" marker-end="url(#a)"/>
+<text x="750" y="215" class="k" text-anchor="start">build (dbt)</text>
+<polyline points="740,304 740,341" class="l" marker-end="url(#a)"/>
+<text x="750" y="327" class="k" text-anchor="start">build (dbt)</text>
+<rect x="620" y="474" width="240" height="72" rx="6" class="g"/>
+<text x="634" y="499" class="h" text-anchor="start">Frozen rules and deadlines</text>
+<text x="634" y="519" class="t" text-anchor="start">config/rules/v1.yml</text>
+<text x="634" y="537" class="t" text-anchor="start">config/bod.yml</text>
+<polyline points="740,474 740,437" class="l" marker-end="url(#a)"/>
+<text x="750" y="460" class="k" text-anchor="start">variables</text>
+<text x="980" y="108" class="s" text-anchor="start">RESULTS</text>
+<rect x="980" y="120" width="230" height="62" rx="6" class="b"/>
+<text x="994" y="145" class="h" text-anchor="start">as-of</text>
+<text x="994" y="165" class="t" text-anchor="start">what was public about a CVE</text>
+<rect x="980" y="212" width="230" height="62" rx="6" class="b"/>
+<text x="994" y="237" class="h" text-anchor="start">Backtest report</text>
+<text x="994" y="257" class="t" text-anchor="start">docs/backtest/v1.md</text>
+<rect x="980" y="344" width="230" height="72" rx="6" class="b"/>
+<text x="994" y="369" class="h" text-anchor="start">Parquet extract</text>
+<text x="994" y="389" class="t" text-anchor="start">small copy, so readers never</text>
+<text x="994" y="407" class="t" text-anchor="start">touch the lake. Local lake only</text>
+<rect x="980" y="474" width="230" height="72" rx="6" class="b"/>
+<text x="994" y="499" class="h" text-anchor="start">Readers</text>
+<text x="994" y="519" class="t" text-anchor="start">Streamlit dashboard, Go API,</text>
+<text x="994" y="537" class="t" text-anchor="start">worklist command</text>
+<polyline points="860,268 920,268 920,151 977,151" class="l" marker-end="url(#a)"/>
+<text x="948" y="143" class="k" text-anchor="middle">as-of</text>
+<polyline points="860,365 940,365 940,243 977,243" class="l" marker-end="url(#a)"/>
+<text x="950" y="300" class="k" text-anchor="start">backtest</text>
+<polyline points="860,398 977,398" class="l" marker-end="url(#a)"/>
+<text x="905" y="390" class="k" text-anchor="middle">build</text>
+<polyline points="1095,416 1095,471" class="l" marker-end="url(#a)"/>
+<text x="1105" y="449" class="k" text-anchor="start">read-only</text>
+<line x1="30" y1="580" x2="1210" y2="580" class="r"/>
+<text x="30" y="608" class="s" text-anchor="start">THE SAME COMMANDS RUN ON TWO SEPARATE LAKES</text>
+<text x="30" y="636" class="h" text-anchor="start"></text>
+<text x="210" y="636" class="h" text-anchor="start">Raw files</text>
+<text x="400" y="636" class="h" text-anchor="start">Tables</text>
+<text x="620" y="636" class="h" text-anchor="start">Models</text>
+<text x="800" y="636" class="h" text-anchor="start">Started by</text>
+<text x="30" y="666" class="h" text-anchor="start">Local lake</text>
+<text x="210" y="666" class="t" text-anchor="start">data/raw</text>
+<text x="400" y="666" class="t" text-anchor="start">Iceberg, SQLite catalog</text>
+<text x="620" y="666" class="t" text-anchor="start">dbt on DuckDB</text>
+<text x="800" y="666" class="t" text-anchor="start">Airflow in Docker, daily 15:30 UTC, or by hand</text>
+<line x1="30" y1="646" x2="1210" y2="646" class="r"/>
+<text x="30" y="696" class="h" text-anchor="start">AWS lake</text>
+<text x="210" y="696" class="t" text-anchor="start">S3</text>
+<text x="400" y="696" class="t" text-anchor="start">Iceberg on S3, Glue catalog</text>
+<text x="620" y="696" class="t" text-anchor="start">dbt on Athena</text>
+<text x="800" y="696" class="t" text-anchor="start">Airflow on EC2, daily 15:30 UTC, or GitHub Actions by hand</text>
+<line x1="30" y1="676" x2="1210" y2="676" class="r"/>
+<text x="30" y="738" class="t" text-anchor="start">One writer per lake at a time. vulnlake compare reads both and fails if any row differs.</text>
+</svg>

@@ -45,14 +45,7 @@ The API needs Go and a C compiler. Its contract is [openapi.yaml](apps/api/opena
 
 ## How it works
 
-```
-KEV, CVE List, EPSS, OSV
-  -> raw files, never changed, each with its hash and the time it became public
-  -> bronze: Iceberg tables written by PyIceberg
-  -> silver: full history of each CVE and KEV entry (dbt)
-  -> gold: tiers, deadlines, backtest (dbt on DuckDB)
-  -> Parquet extract -> dashboard and a read-only Go API
-```
+![Sources are saved as raw files, loaded into bronze, built into silver and gold, and read by the as-of command, the backtest report, the dashboard and the API](docs/images/architecture.svg)
 
 Decisions worth a look:
 
