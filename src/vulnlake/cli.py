@@ -13,11 +13,13 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pyiceberg.exceptions import CommitFailedException
+
 from vulnlake import backtest, compare, dbt, extract_parquet, http, source_check, worklist
 from vulnlake.extract import cve, epss, inventory, kev, osv
 from vulnlake.lake.catalog import glue_catalog, local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
-from vulnlake.lake.load import SOURCES, MissingRawFileError, load
+from vulnlake.lake.load import INVENTORY, OSV, SOURCES, MissingRawFileError, load
 from vulnlake.manifest import ManifestEntry
 from vulnlake.parse.inventory import components, purl
 
@@ -380,7 +382,7 @@ def _load(args: argparse.Namespace) -> None:
 
 def _load_bronze(args: argparse.Namespace) -> list[str]:
     """Load every source that can be loaded. Returns the names of the others."""
-    failed = []
+    failed: list[str] = []
     aws = args.lake == "aws"
     fetch = partial(_remote().fetch, args.raw_root) if aws else None
     with (
@@ -389,11 +391,19 @@ def _load_bronze(args: argparse.Namespace) -> list[str]:
         else local_catalog(args.data_dir)
     ) as catalog:
         for source in SOURCES:
+            # OSV was asked about one inventory. Beside an older one, matches would go missing.
+            if source is OSV and INVENTORY.name in failed:
+                print("osv: held back, because inventory was not loaded", file=sys.stderr)
+                failed.append(source.name)
+                continue
             try:
                 result = load(catalog, args.raw_root, source, fetch=fetch)
             except MissingRawFileError as error:  # it says what to do, so no traceback
                 print(f"{source.name}: {error}", file=sys.stderr)
                 failed.append(source.name)
+            except CommitFailedException:
+                # Another writer is at work. Going on would race its load, and then its build.
+                raise
             except Exception:
                 logging.exception("%s was not loaded", source.name)
                 failed.append(source.name)

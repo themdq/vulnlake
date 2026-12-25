@@ -9,8 +9,11 @@ import duckdb
 import pytest
 
 from tests.git_upstream import GitUpstream
-from vulnlake import cli, http
+from tests.integration.test_worklist import ADVISORIES, save_matches, save_snapshot
+from tests.lake import item, save_kev
+from vulnlake import backtest, cli, http
 from vulnlake.extract import cve, kev
+from vulnlake.lake.catalog import local_catalog
 
 TODAY = datetime.now(UTC).date()
 
@@ -81,6 +84,74 @@ def test_daily_catches_up_after_three_missed_days(
     (tmp_path / "data" / "extract" / "gold.cve_signal.parquet").unlink()
     cli.main(["--data-dir", str(tmp_path / "data"), "build"])
     assert (tmp_path / "data" / "extract" / "gold.cve_signal.parquet").exists()
+
+
+def osv_in_the_lake(data: Path) -> tuple[list[str], list[str]]:
+    """The OSV snapshots in bronze, and those that the manifest table has as loaded."""
+    with local_catalog(data) as catalog:
+        bronze = catalog.load_table("bronze.osv_match").scan().to_arrow().to_pylist()
+        manifest = catalog.load_table("ops.manifest").scan().to_arrow().to_pylist()
+    return (
+        sorted({row["source_version"] for row in bronze}),
+        sorted(row["source_version"] for row in manifest if row["source"] == "osv"),
+    )
+
+
+def test_osv_waits_for_the_inventory_it_was_asked_about(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """New matches beside an old inventory join on nothing, and vulnerabilities disappear."""
+    first, second = (datetime(2026, 12, day, 18, tzinfo=UTC) for day in (1, 2))
+
+    def save(when: datetime, version: str) -> None:
+        assets = [{"id": "web", "is_exposed": True, "lockfile": f"pillow=={version}"}]
+        save_snapshot(tmp_path, "inventory", when, json.dumps({"assets": assets}).encode())
+        save_matches(tmp_path, when, ADVISORIES)
+
+    load = ["--data-dir", str(tmp_path), "load"]
+    save(first, "10.0.0")
+    cli.main(load)
+    save(second, "10.1.0")
+    save_kev(tmp_path, second, [item("CVE-1-1")])
+    (raw,) = (tmp_path / "raw" / "inventory" / "2026-12-02").rglob("inventory")
+    content = raw.read_bytes()
+    raw.unlink()
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as stop:
+        cli.main(load)
+
+    assert stop.value.code == 1
+    printed = capsys.readouterr()
+    assert "osv: held back, because inventory was not loaded" in printed.err
+    assert printed.err.endswith("load: failed sources: inventory, osv\n")
+    assert "kev: loaded 1 files, 1 rows" in printed.out
+    assert osv_in_the_lake(tmp_path) == ([first.isoformat()], [first.isoformat()])
+
+    raw.write_bytes(content)
+    cli.main(load)
+
+    assert "inventory: loaded 1 files, 1 rows" in capsys.readouterr().out
+    both = [first.isoformat(), second.isoformat()]
+    assert osv_in_the_lake(tmp_path) == (both, both)
+
+
+def test_backtest_writes_no_report_if_a_source_was_not_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for source in ("kev", "cve", "osv", "epss"):
+        monkeypatch.setattr(cli, f"_extract_{source}", lambda _: None)
+    monkeypatch.setattr(cli, "_build", lambda _: None)
+    reports: list[object] = []
+    monkeypatch.setattr(backtest, "write_report", lambda **options: reports.append(options))
+    save_kev(tmp_path, datetime(2026, 12, 1, tzinfo=UTC), [item("CVE-1-1")])
+    next((tmp_path / "raw").rglob("kev.json")).unlink()
+
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["--data-dir", str(tmp_path), "backtest", "--output", str(tmp_path / "report")])
+
+    assert stop.value.code == 1
+    assert reports == []
 
 
 def stale(tmp_path: Path) -> tuple[int, int]:
