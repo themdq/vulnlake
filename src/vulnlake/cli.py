@@ -337,7 +337,7 @@ def _backtest(args: argparse.Namespace) -> None:
             rules=dbt.load_rules(),
             last=_yesterday(),
         )
-    except backtest.MissingScoresError as error:
+    except backtest.ReportRefusedError as error:
         sys.exit(str(error))
     print(f"backtest: wrote {report}")
 

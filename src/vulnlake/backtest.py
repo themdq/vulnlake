@@ -8,15 +8,15 @@ from typing import Any
 
 import duckdb
 
-from vulnlake.manifest import current_entries
+from vulnlake.manifest import ManifestEntry, current_entries
 
 _Z = 1.959964  # 95%
 _COUNTED = "as_of_date between $first and $last and kev_known_at < $known_before"
 """The listings of a period that were public by the end of the run."""
 
 
-class MissingScoresError(LookupError):
-    """Some counted listings were judged without EPSS scores."""
+class ReportRefusedError(Exception):
+    """The report would be wrong, or its inputs would not be the ones behind it."""
 
 
 @dataclass(frozen=True)
@@ -223,15 +223,25 @@ def write_report(
     """Write the result, and the exact inputs behind it so that anyone can compare theirs.
 
     `last` should be a day that is over, so that two runs on the same day agree. Listings judged
-    without EPSS scores would make the rate wrong, so nothing is written if there are any.
+    without EPSS scores would make the rate wrong, and a raw file that is not loaded is not behind
+    the result. Nothing is written if there are any.
     """
     first: date = rules["backtest"]["first_listing_day"]
     with duckdb.connect(str(database), read_only=True) as connection:
         if gaps := days_without_epss(connection, rules, last):
-            raise MissingScoresError(
+            raise ReportRefusedError(
                 "backtest: not written. These days have KEV listings but no EPSS file for the day "
                 f"before: {', '.join(map(str, gaps))}. Run `vulnlake daily`. If FIRST never "
                 "publishes the file, a person must decide what to do with those listings"
+            )
+        files = _input_files(raw_root, first, last)
+        loaded = {
+            path for (path,) in connection.execute("select path from ops.manifest").fetchall()
+        }
+        if missing := dict.fromkeys(file.source for file in files if file.path not in loaded):
+            raise ReportRefusedError(
+                "backtest: not written. The lake lacks raw files that the report would name as its "
+                f"inputs. Sources not loaded: {', '.join(missing)}. Run `vulnlake daily`"
             )
         periods = {
             name: read_results(connection, start, end, known_through=last)
@@ -247,19 +257,27 @@ def write_report(
 
 def inputs(raw_root: Path, first: date, last: date) -> list[str]:
     """A git commit pins all of KEV or the CVE List. Each EPSS file needs its own hash."""
-    lines = ["source,date,version"]
-    for source in ("kev", "cve"):
-        entries = current_entries(raw_root, source).values()
-        newest = max(
-            (entry for entry in entries if entry.source_date <= last),
+    lines = [
+        f"{file.source},{file.source_date},"
+        f"{file.sha256 if file.source == 'epss' else file.source_version}"
+        for file in _input_files(raw_root, first, last)
+    ]
+    return ["source,date,version", *lines, ""]
+
+
+def _input_files(raw_root: Path, first: date, last: date) -> list[ManifestEntry]:
+    """The newest KEV and CVE List files, then every EPSS file used."""
+    newest = [
+        max(
+            (
+                entry
+                for entry in current_entries(raw_root, source).values()
+                if entry.source_date <= last
+            ),
             key=lambda entry: entry.known_at,
         )
-        lines.append(f"{source},{newest.source_date},{newest.source_version}")
+        for source in ("kev", "cve")
+    ]
     scores = sorted(current_entries(raw_root, "epss").values(), key=lambda entry: entry.source_date)
     day_before = first - timedelta(days=1)
-    lines += [
-        f"epss,{entry.source_date},{entry.sha256}"
-        for entry in scores
-        if day_before <= entry.source_date < last
-    ]
-    return [*lines, ""]
+    return newest + [entry for entry in scores if day_before <= entry.source_date < last]
