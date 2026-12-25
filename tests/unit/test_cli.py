@@ -71,6 +71,30 @@ def test_extract_osv_saves_nothing_from_an_inventory_that_cannot_be_loaded(
     assert not (tmp_path / "data").exists()
 
 
+def test_a_changed_lockfile_is_not_saved_while_osv_is_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, lockfile, raw = tmp_path / "assets.yml", tmp_path / "lock.txt", tmp_path / "data/raw"
+    config.write_text("assets:\n  - {id: web, is_exposed: true, lockfile: lock.txt}\n")
+    monkeypatch.setattr(inventory, "CONFIG", config)
+    extract = ["--data-dir", str(tmp_path / "data"), "extract", "osv"]
+    lockfile.write_text("pillow==10.0.0")
+    monkeypatch.setattr(http, "post", lambda *_: b'{"results": [{}]}')
+    cli.main(extract)
+    saved = sorted(raw.rglob("*"))
+    assert {path.name for path in raw.iterdir()} == {"inventory", "osv"}
+
+    def down(*_: object) -> bytes:
+        raise ConnectionError("OSV is down")
+
+    lockfile.write_text("pillow==10.1.0")
+    monkeypatch.setattr(http, "post", down)
+    with pytest.raises(ConnectionError):
+        cli.main(extract)
+
+    assert sorted(raw.rglob("*")) == saved
+
+
 def test_load_reports_files_and_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cli.main(["--data-dir", str(tmp_path), "load"])
 

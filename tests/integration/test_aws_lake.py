@@ -349,33 +349,6 @@ def test_the_next_run_repairs_a_load_that_lost_to_another(
     assert len(manifest) == len(set(manifest)) == (1 if same_source else 2)
 
 
-def test_a_load_that_lost_to_another_writer_says_so_and_loads_the_rest(
-    aws: None,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    data = tmp_path / "data"
-    save_kev(data, NOON, [item("CVE-1-1")])
-    save_epss(data, NOON, {"CVE-1-1": 0.2})
-
-    def meanwhile(_: RemoteRaw, raw_root: Path, entry: ManifestEntry) -> None:
-        if entry.source == "kev":
-            with glue_catalog(BUCKET, REGION) as other:
-                load(other, raw_root, KEV)
-
-    monkeypatch.setattr(RemoteRaw, "fetch", meanwhile)
-    with pytest.raises(SystemExit) as stop:
-        run(data, "load")
-
-    assert stop.value.code == 1
-    assert "CommitFailedException" in caplog.text
-    assert capsys.readouterr().err == "load: failed sources: kev\n"
-    assert len(cloud_rows("bronze.kev_snapshot")) == 1
-    assert len(cloud_rows("bronze.epss_daily")) == 1
-
-
 @pytest.fixture
 def lose_response(aws: None, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Name a Glue table here, and its next update is applied but looks like a broken connection."""
@@ -587,6 +560,34 @@ def test_daily_builds_after_a_failed_load_and_names_each_failed_source_once(
     assert capsys.readouterr().err == "daily: failed sources: kev, cve\n"
     assert len(cloud_rows("bronze.asset_component")) > 0
     assert dbt_calls == [(("build",), "aws")]
+
+
+@pytest.mark.parametrize("command", ["load", "daily"])
+def test_a_load_that_lost_to_another_writer_stops_at_once(
+    aws: None,
+    daily_sources: None,
+    dbt_calls: list[tuple[tuple[str, ...], str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    data = tmp_path / "data"
+    run(data, "extract", "kev")
+    run(data, "extract", "cve")
+
+    def meanwhile(_: RemoteRaw, raw_root: Path, entry: ManifestEntry) -> None:
+        with glue_catalog(BUCKET, REGION) as other:
+            load(other, raw_root, KEV)
+
+    monkeypatch.setattr(RemoteRaw, "fetch", meanwhile)
+    options = ["--from", str(datetime.now(UTC).date())] if command == "daily" else []
+    with pytest.raises(CommitFailedException):
+        run(data, command, *options)
+
+    assert len(cloud_rows("bronze.kev_snapshot")) == 1
+    with glue_catalog(BUCKET, REGION) as catalog:
+        assert not catalog.table_exists("bronze.cve_change"), "the next source was not tried"
+    assert dbt_calls == []
 
 
 def test_daily_loads_nothing_if_the_push_fails(
