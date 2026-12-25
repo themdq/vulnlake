@@ -13,7 +13,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from vulnlake import backtest, dbt, extract_parquet, http, source_check, worklist
+from vulnlake import backtest, compare, dbt, extract_parquet, http, source_check, worklist
 from vulnlake.extract import cve, epss, inventory, kev, osv
 from vulnlake.lake.catalog import glue_catalog, local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
@@ -93,6 +93,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     work.add_argument("asset_id")
     work.set_defaults(run=_worklist)
 
+    commands.add_parser(
+        "compare", help="fail if the local lake and the AWS lake differ; changes neither"
+    ).set_defaults(run=_compare)
+
     run_dbt = commands.add_parser("dbt", help="run any dbt command with the frozen rules")
     run_dbt.add_argument("dbt_args", nargs=argparse.REMAINDER)
     run_dbt.set_defaults(run=_dbt)
@@ -108,6 +112,8 @@ def _check_aws(args: argparse.Namespace) -> None:
     """Stop early, before anything is fetched or written."""
     if args.command in ("backtest", "worklist"):  # they read the extract, or DuckDB itself
         sys.exit(f"{args.command}: run it locally")
+    if args.command == "compare":
+        sys.exit("compare: it always reads both lakes, so run it without --lake aws")
     # A list of what works, so that a command added later is refused until it is listed.
     needs_bucket = ("extract", "load", "build", "daily", "as-of", "dbt")
     if args.command not in (*needs_bucket, "check-sources"):
@@ -291,6 +297,35 @@ def _backtest(args: argparse.Namespace) -> None:
         last=_yesterday(),
     )
     print(f"backtest: wrote {report}")
+
+
+def _compare(args: argparse.Namespace) -> None:
+    if os.environ.get("VULNLAKE_SCHEMA_PREFIX"):
+        sys.exit("compare: unset VULNLAKE_SCHEMA_PREFIX. It would still read the real tables")
+    bucket = os.environ.get("VULNLAKE_BUCKET")
+    if not bucket:
+        sys.exit("compare: set VULNLAKE_BUCKET to the name of the bucket")
+    database = args.data_dir / "lake.duckdb"
+    if not database.exists():
+        sys.exit(f"compare: no local lake at {database}")
+    same = True
+    with glue_catalog(bucket, _region()) as catalog, compare.workspace(database) as connection:
+        for result in compare.compare_tables(connection, catalog):
+            print(compare.render_table(result), flush=True)
+            same = same and result.same
+        summaries = compare.summaries(connection, dbt.load_rules(), _yesterday())
+    if summaries:
+        local, remote = summaries
+        print(compare.render_summary("local", local))
+        print(compare.render_summary("AWS", remote))
+        print(local["caveat"])
+        same = same and local == remote
+    else:
+        print("backtest: not compared, because a table is missing")
+        same = False
+    if not same:
+        sys.exit("compare: the lakes differ")
+    print("compare: the lakes are the same")
 
 
 def _check_sources(_: argparse.Namespace) -> None:
