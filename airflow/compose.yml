@@ -1,0 +1,90 @@
+# Airflow on a server shared with other sites, with its own local lake: no AWS involved.
+# From the repository root on the server:
+#   airflow/make_secrets.sh
+#   docker compose -f airflow/compose.yml up -d --build
+name: vulnlake-airflow
+
+x-common: &common
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # If the server itself runs out of memory, these go before its other sites.
+  oom_score_adj: 500
+  logging:
+    options: {max-size: 10m, max-file: "3"}
+
+x-airflow: &airflow
+  <<: *common
+  image: vulnlake-airflow
+  env_file: [secrets/airflow.env]
+  environment:
+    VULNLAKE_LAKE: local
+    AIRFLOW__CORE__DAGS_FOLDER: /srv/vulnlake/airflow/dags
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    # One task at a time, because the memory is shared.
+    AIRFLOW__CORE__PARALLELISM: "1"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://api-server:8080/execution/
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /run/vulnlake/ui-passwords.json
+    AIRFLOW__API__WORKERS: "1"
+    AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+  volumes:
+    - logs:/home/airflow/airflow/logs
+    - lake:/srv/vulnlake/data
+    - ./secrets/ui-passwords.json:/run/vulnlake/ui-passwords.json
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+
+services:
+  postgres:
+    <<: *common
+    image: postgres:17-alpine
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    env_file: [secrets/postgres.env]
+    environment: {POSTGRES_USER: airflow, POSTGRES_DB: airflow}
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    mem_limit: 256m
+    healthcheck:
+      test: [CMD, pg_isready, -U, airflow, -h, 127.0.0.1]
+      interval: 5s
+      retries: 20
+
+  migrate:
+    <<: *airflow
+    build: {context: .., dockerfile: airflow/Dockerfile}
+    command: airflow db migrate
+    restart: "no"
+    mem_limit: 1g
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api-server:
+    <<: *airflow
+    command: airflow api-server
+    # Only this machine can reach it: use an SSH tunnel. Docker's published ports skip ufw,
+    # so never drop the 127.0.0.1.
+    ports: ["127.0.0.1:8080:8080"]
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+
+  dag-processor:
+    <<: *airflow
+    command: airflow dag-processor
+    mem_limit: 768m
+
+  # Runs the tasks too. A task that needs more than this fails and is retried.
+  scheduler:
+    <<: *airflow
+    command: airflow scheduler
+    mem_limit: 2560m
+
+volumes:
+  postgres:
+  logs:
+  lake:

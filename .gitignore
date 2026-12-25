@@ -31,3 +31,7 @@ __pycache__/
 *.tfvars
 !/infra/example.tfvars
 *.tfplan
+
+# Made on the server by airflow/make_secrets.sh
+/airflow/secrets/
+/airflow/secrets.new/

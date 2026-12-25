@@ -1,0 +1,14 @@
+*
+!.python-version
+!pyproject.toml
+!uv.lock
+!src/vulnlake
+!config
+!dbt
+!airflow/pyproject.toml
+!airflow/uv.lock
+!airflow/dags
+dbt/target
+dbt/logs
+dbt/.user.yml
+**/__pycache__
