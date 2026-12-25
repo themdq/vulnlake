@@ -87,6 +87,17 @@ run "with_github" {
     condition     = strcontains(aws_iam_role_policy.pipeline[0].policy, "glue:BatchGetTable")
     error_message = "Athena calls BatchGetTable as the caller."
   }
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.pipeline[0].policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), "arn:aws:glue:us-east-1:123456789012:database/default")
+    ])) == toset(["glue:GetDatabase"])
+    error_message = "Athena looks up the default database. The roles may read it, and nothing more."
+  }
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.pipeline[0].policy, "table/default/")
+    error_message = "The roles have no rights on tables in the default database."
+  }
 }
 
 run "old_subject_format_is_refused" {

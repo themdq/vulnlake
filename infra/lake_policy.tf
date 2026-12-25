@@ -4,6 +4,8 @@ locals {
 
   # The Glue and Athena actions were recorded from real runs, except two that dbt-athena calls
   # only at times: DeleteTableVersion for old view versions, StopQueryExecution on a cancel.
+  # The S3 calls of Athena and PyArrow could not be observed. A multipart upload, and its abort
+  # by whoever started it, needs only s3:PutObject.
   lake_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -42,6 +44,15 @@ locals {
           [for name in local.databases : "${local.glue}:database/${name}"],
           [for name in local.databases : "${local.glue}:table/${name}/*"],
         )
+      },
+      {
+        # Athena looks up "default" at the first DDL statement in an account, and has Glue create
+        # it if it is missing. CreateDatabase is left out on purpose: in a new account the first
+        # build runs with the admin login (README step 8), which creates it.
+        Sid      = "DefaultDatabase"
+        Effect   = "Allow"
+        Action   = "glue:GetDatabase"
+        Resource = ["${local.glue}:catalog", "${local.glue}:database/default"]
       },
       {
         Sid    = "Query"

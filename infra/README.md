@@ -73,7 +73,7 @@ mkdir -p infra/accounts &&
   tf state list
 ```
 
-If it stops before the workspace exists, fix the cause and paste it again. If it stops later, run only the last two lines.
+If it stops before the workspace exists, fix the cause and paste it again. If it stops later, run the `mv` line only if `infra/terraform.tfvars` still exists, and then `tf state list`.
 
 `tf state list` must show every resource of that account. Then check that nothing would change. The old copy of the state is set aside only if the plan is empty:
 
@@ -348,7 +348,7 @@ gh workflow enable daily.yml
 
 ### Reach it
 
-Nothing can connect to the server from outside. Access is through SSM Session Manager, which needs the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html). For a shell:
+Nothing can connect to the server from outside. **Do not open inbound rules on its security group.** Airflow's log server listens on every address, port 8793, and only the security group blocks it. Access is through SSM Session Manager, which needs the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html). For a shell:
 
 ```
 server=$(tf output -raw airflow_instance_id) &&
@@ -374,7 +374,7 @@ sudo cat /etc/vulnlake/ui-passwords.json
 
 ### Logs
 
-Task logs are in the UI. In the shell:
+Task logs are in the UI, and are deleted after 30 days. In the shell:
 
 ```
 sudo less /var/log/cloud-init-output.log         # the first boot

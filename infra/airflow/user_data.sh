@@ -17,6 +17,17 @@ as_airflow() {
   runuser -u "$RUN_AS" -- env HOME="$BASE" PATH=/usr/local/bin:/usr/bin:/bin "$@"
 }
 
+# This script runs on the first boot only, so a passing problem must not end it.
+retry() {
+  local attempt
+  for attempt in {1..30}; do
+    "$@" && return 0
+    echo "attempt $attempt of 30 failed: $*" >&2
+    sleep 20
+  done
+  return 1
+}
+
 add_swap() {
   # A small server has 4 GB, which a busy day can exceed for a moment.
   if [ ! -f /swapfile ]; then
@@ -32,10 +43,12 @@ add_swap() {
 
 install_packages() {
   export DEBIAN_FRONTEND=noninteractive
-  local options=(-o Acquire::Retries=5 -o DPkg::Lock::Timeout=600)
-  apt-get "${options[@]}" update
+  local options=(-o DPkg::Lock::Timeout=600 -o APT::Update::Error-Mode=any)
+  # Ubuntu's own daily update may be running. The timeout above covers dpkg's lock, but not
+  # the one on the package lists, so apt-get fails at once.
+  retry apt-get "${options[@]}" update
   # The compiler is for mmh3, a PyIceberg dependency without a wheel for Python 3.14.
-  apt-get "${options[@]}" install -y --no-install-recommends \
+  retry apt-get "${options[@]}" install -y --no-install-recommends \
     build-essential ca-certificates curl git openssl postgresql
 }
 
@@ -59,7 +72,7 @@ install_project() {
   id "$RUN_AS" > /dev/null 2>&1 ||
     useradd --system --create-home --home-dir "$BASE" --shell /usr/sbin/nologin "$RUN_AS"
   as_airflow git init -q "$PROJECT"
-  as_airflow git -C "$PROJECT" fetch -q --depth 1 "$REPOSITORY" "$COMMIT"
+  retry as_airflow git -C "$PROJECT" fetch -q --depth 1 "$REPOSITORY" "$COMMIT"
   as_airflow git -C "$PROJECT" checkout -q --force --detach "$COMMIT"
   # Two environments: the project's, and Airflow's. Python comes from .python-version.
   as_airflow uv sync --directory "$PROJECT" --locked --no-default-groups --group aws
@@ -106,6 +119,11 @@ AIRFLOW__API__PORT=8080
 AIRFLOW__API__WORKERS=1
 AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES=1
 EOF
+  # Airflow also serves task logs on port 8793, on every address. Only the security group
+  # keeps that port closed.
+  #
+  # Ubuntu runs systemd-tmpfiles once a day. This deletes logs older than 30 days.
+  echo "e $BASE/airflow/logs - - - mM:30d" > /etc/tmpfiles.d/airflow-logs.conf
   # One service per part, because `airflow standalone` does not notice when a part stops.
   # If a task runs out of memory, only the task ends, not the whole service.
   cat > /etc/systemd/system/airflow@.service << EOF
