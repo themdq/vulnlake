@@ -17,7 +17,14 @@ from vulnlake import backtest, compare, dbt, extract_parquet, http, source_check
 from vulnlake.extract import cve, epss, inventory, kev, osv
 from vulnlake.lake.catalog import glue_catalog, local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
-from vulnlake.lake.load import load_cve, load_epss, load_inventory, load_kev, load_osv
+from vulnlake.lake.load import (
+    MissingRawFileError,
+    load_cve,
+    load_epss,
+    load_inventory,
+    load_kev,
+    load_osv,
+)
 from vulnlake.manifest import ManifestEntry
 from vulnlake.parse.inventory import components, purl
 
@@ -62,6 +69,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     load = commands.add_parser("load", help="load new raw files into bronze")
     load.set_defaults(run=_load)
 
+    pull = commands.add_parser(
+        "pull", help="download the raw files that only the bucket has (needs --lake aws)"
+    )
+    pull.set_defaults(run=_pull_all)
+
     build = commands.add_parser("build", help="build and test the models, then the local extract")
     build.set_defaults(run=_build)
 
@@ -105,6 +117,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     if args.lake == "aws":
         _check_aws(args)
+    elif args.command == "pull":
+        sys.exit("pull: it reads the bucket, so run it as: uv run vulnlake --lake aws pull")
     args.run(args)
 
 
@@ -115,14 +129,14 @@ def _check_aws(args: argparse.Namespace) -> None:
     if args.command == "compare":
         sys.exit("compare: it always reads both lakes, so run it without --lake aws")
     # A list of what works, so that a command added later is refused until it is listed.
-    needs_bucket = ("extract", "load", "build", "daily", "as-of", "dbt")
+    needs_bucket = ("extract", "load", "pull", "build", "daily", "as-of", "dbt")
     if args.command not in (*needs_bucket, "check-sources"):
         sys.exit(f"{args.command}: not available on aws yet")
-    writes_bronze = args.command in ("extract", "load", "daily")
-    if writes_bronze and os.environ.get("VULNLAKE_SCHEMA_PREFIX"):
+    uses_raw = args.command in ("extract", "load", "pull", "daily")
+    if uses_raw and os.environ.get("VULNLAKE_SCHEMA_PREFIX"):
         sys.exit(
             f"{args.command}: unset VULNLAKE_SCHEMA_PREFIX. Only dbt uses it, "
-            "so this would write to the real bronze"
+            "so this would use the real raw files and bronze"
         )
     if args.command in needs_bucket and not os.environ.get("VULNLAKE_BUCKET"):
         sys.exit("--lake aws: set VULNLAKE_BUCKET to the name of the bucket")
@@ -144,6 +158,10 @@ def _remote() -> RemoteRaw:
 def _pull(args: argparse.Namespace) -> None:
     if args.lake == "aws":
         print(f"raw: pulled {_remote().pull_manifests(args.data_dir / 'raw')} manifests")
+
+
+def _pull_all(args: argparse.Namespace) -> None:
+    print(f"raw: pulled {_remote().pull(args.data_dir / 'raw')} raw files")
 
 
 def _push(args: argparse.Namespace) -> None:
@@ -227,20 +245,28 @@ def _extract_osv(args: argparse.Namespace) -> None:
 
 def _daily(args: argparse.Namespace) -> None:
     _pull(args)
-    extracted = False
-    try:
-        _extract_kev(args)
-        _extract_cve(args)
-        _extract_osv(args)
-        extracted = True
-        _extract_epss(args)
-    finally:
-        # A failed push stops here: nothing is loaded before its raw file is in S3.
-        _push(args)
-        # A missing EPSS day still fails the run, but not before the rest is usable.
-        if extracted:
-            _load_bronze(args)
-            _build(args)
+    failed = []
+    for source, extract in (
+        ("kev", _extract_kev),
+        ("cve", _extract_cve),
+        ("osv", _extract_osv),
+        ("epss", _extract_epss),
+    ):
+        try:
+            extract(args)
+        except SystemExit:  # a missing EPSS day, which it has reported
+            failed.append(source)
+        except Exception:
+            logging.exception("%s failed", source)
+            failed.append(source)
+    # A failed push stops here: nothing is loaded before its raw file is in S3.
+    _push(args)
+    # A failed source still fails the run, but not before the rest is usable.
+    _load_bronze(args)
+    _build(args)
+    if failed:
+        print(f"daily: failed sources: {', '.join(failed)}", file=sys.stderr)
+        sys.exit(1)
 
 
 def _yesterday() -> date:
@@ -360,7 +386,10 @@ def _load_bronze(args: argparse.Namespace) -> None:
             ("inventory", load_inventory),
             ("osv", load_osv),
         ):
-            result = load(catalog, raw_root, fetch=fetch)
+            try:
+                result = load(catalog, raw_root, fetch=fetch)
+            except MissingRawFileError as error:
+                sys.exit(f"{source}: {error}")
             print(f"{source}: loaded {result.files} files, {result.rows} rows")
         if not aws:
             refresh_views(catalog, args.data_dir / "lake.duckdb")

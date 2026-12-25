@@ -147,18 +147,16 @@ Raw files cannot all be fetched again, so they come from the local `data/` folde
 
 First stop everything that writes to the old bucket, and wait for running jobs to finish: disable the GitHub workflow (`gh workflow disable daily.yml`), and pause the DAG on the Airflow server, if there is one.
 
-Then, whenever the old bucket is reachable, merge it into `data/raw`, even if this machine already has one. The sync goes to a staging folder, and `rsync` only adds files that are missing, so nothing in `data/raw` is overwritten. If it is interrupted, run it again.
+Then, whenever the old bucket is reachable, merge it into `data/raw`, even if this machine already has one. `pull` downloads only files that are missing and checks each against its recorded hash, so nothing in `data/raw` is overwritten. If it is interrupted, or the credentials expire, run it again.
 
 ```
-export OLD_ACCOUNT=<old_account_id> OLD_PROFILE=<old_profile>
+export OLD_ACCOUNT=<old_account_id> OLD_PROFILE=<old_profile> OLD_REGION=<old_region>
 aws login --profile $OLD_PROFILE
 ```
 
 ```
 creds $OLD_PROFILE $OLD_ACCOUNT &&
-  aws s3 sync s3://vulnlake-$OLD_ACCOUNT/raw/ data/raw-old/ &&
-  mkdir -p data/raw &&
-  rsync -a --ignore-existing data/raw-old/ data/raw/ &&
+  VULNLAKE_BUCKET=vulnlake-$OLD_ACCOUNT AWS_REGION=$OLD_REGION uv run vulnlake --lake aws pull &&
   echo merged
 ```
 
@@ -307,7 +305,7 @@ old_is_old &&
 
 Optional. It runs the DAG in `airflow/` every day at 15:30 UTC, in place of the GitHub workflow.
 
-**Only one of the two may be in use.** The lake allows one writer at a time, and neither knows about the other. The same goes for `uv run vulnlake --lake aws` on your machine: do not write while either of them runs.
+**Only one of the two may be in use.** The lake allows one writer at a time, and neither knows about the other. The same goes for `uv run vulnlake --lake aws` on your machine: do not write while either of them runs. If two writers overlap anyway, one of them fails, and its next run loads what is missing. After such a command, the local lake may lack raw files: `uv run vulnlake --lake aws pull` downloads them.
 
 It costs, in us-east-1 in December 2026:
 

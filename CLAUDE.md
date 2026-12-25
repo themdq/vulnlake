@@ -16,6 +16,8 @@ Answers two questions: which CVEs matter for a software inventory today, and wha
 - Lint and format: `uv run ruff check .` and `uv run ruff format --check .`
 - Types: `uv run mypy` (checks `src`, `tests` and `apps`)
 - Catch up on missed days (extract, load, dbt build): `uv run vulnlake daily`
+- The same on AWS, from this machine: `uv run vulnlake --lake aws daily`, with `VULNLAKE_BUCKET` set. One writer at a time: never while the GitHub workflow or the Airflow server runs. If two overlap, one fails, and its next run repairs it.
+- Get the raw files that only the bucket has: `uv run vulnlake --lake aws pull`. After any `--lake aws` command, local `load`, `daily` and `backtest` may need it. Safe to rerun.
 - Single steps: `uv run vulnlake extract kev`, `uv run vulnlake extract cve` (first run about 1.1 GB and 7 minutes), `uv run vulnlake extract epss --from 2026-06-01`, `uv run vulnlake load`
 - Backtest report in `docs/backtest/`: `uv run vulnlake backtest` (`--no-fetch` to skip the update)
 - What was public about a CVE before a date: `uv run vulnlake as-of 2026-09-01 CVE-2023-20867`

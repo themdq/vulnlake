@@ -1,4 +1,8 @@
-"""Load raw files into bronze. Safe to rerun, and to resume after a crash."""
+"""Load raw files into bronze. Safe to rerun, and to resume after a crash.
+
+One writer at a time. If two overlap, the second one fails (see `TableDefinition`), and its
+next run loads what is still missing.
+"""
 
 import hashlib
 from collections.abc import Callable, Iterable
@@ -8,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 from pyiceberg.catalog import Catalog
 from pyiceberg.expressions import In
 from pyiceberg.table import Table
@@ -28,6 +33,10 @@ type Fetch = Callable[[ManifestEntry], None]
 """Brings an entry's raw file to the raw root, if it is not there."""
 
 
+class MissingRawFileError(Exception):
+    """A manifest sidecar is here, but its raw file is not."""
+
+
 @dataclass(frozen=True)
 class LoadResult:
     files: int
@@ -44,6 +53,8 @@ class _Source:
     key: Callable[[ManifestEntry], Any]
     batch: Callable[[ManifestEntry], str]
     """Files in the same batch are written in one commit."""
+    identity: tuple[str, ...] = ()
+    """Set if files may repeat each other's rows. A row that is in bronze is then never replaced."""
 
 
 _KEV = _Source(
@@ -73,6 +84,9 @@ _CVE = _Source(
     key_column="source_version",
     key=lambda entry: entry.source_version,
     batch=lambda entry: f"{entry.source_date:%Y-%m}",
+    # Two machines may save files with some of the same commits. A commit and a CVE always
+    # give the same blob. It is included so that anything else stays visible to the dbt tests.
+    identity=("commit_sha", "cve_id", "record_blob"),
 )
 
 
@@ -133,10 +147,12 @@ def _load(catalog: Catalog, raw_root: Path, source: _Source, fetch: Fetch | None
             for entry in to_load:
                 fetch(entry)
         tables = [source.parse(_read_raw(raw_root, entry), entry) for entry in to_load]
-        if tables:
+        if tables and source.identity:
+            _append_unseen(bronze, source.identity, tables)
+        elif tables:
             keys = [source.key(entry) for entry in to_load]
             _replace(bronze, source.key_column, keys, pa.concat_tables(tables))
-        # Recorded last: if this is lost, the next run replaces the same rows.
+        # Recorded last: if this is lost, the next run replaces or skips the same rows.
         counts = {entry.path: len(table) for entry, table in zip(to_load, tables, strict=True)}
         _record(manifest, batch, counts)
         files += len(tables)
@@ -155,8 +171,44 @@ def _replace(table: Table, column: str, keys: list[Any], data: pa.Table) -> None
             transaction.append(data)
 
 
+def _append_unseen(table: Table, identity: tuple[str, ...], files: list[pa.Table]) -> None:
+    """Add the rows that are not in bronze or in an earlier file, in one commit.
+
+    Nothing is deleted, not even rows from an earlier load of the same file: another file may
+    have been skipped because of them.
+    """
+    times = pa.chunked_array([chunk for file in files for chunk in file["known_at"].chunks])
+    span = pc.min_max(times).as_py()
+    if span["min"] is None:
+        return
+    # The same change always has the same known_at, so older and newer rows are not read.
+    seen = table.scan(
+        row_filter=(
+            f"known_at >= '{span['min'].isoformat()}' and known_at <= '{span['max'].isoformat()}'"
+        ),
+        selected_fields=identity,
+    ).to_arrow()
+    seen = seen.select(identity).cast(files[0].select(identity).schema)
+    unseen = []
+    for file in files:
+        keys = file.select(identity)
+        numbered = keys.append_column("row", pa.array(range(len(keys)), pa.int64()))
+        new = numbered.join(seen, keys=list(identity), join_type="left anti")["row"]
+        unseen.append(file.take(new.sort()))
+        seen = pa.concat_tables([seen, keys])
+    data = pa.concat_tables(unseen)
+    if len(data):
+        table.append(data)
+
+
 def _read_raw(raw_root: Path, entry: ManifestEntry) -> bytes:
-    content = (raw_root / entry.path).read_bytes()
+    try:
+        content = (raw_root / entry.path).read_bytes()
+    except FileNotFoundError as error:
+        raise MissingRawFileError(
+            f"{entry.path} is not in {raw_root}, only its manifest is. "
+            "Get the missing raw files with: uv run vulnlake --lake aws pull"
+        ) from error
     if hashlib.sha256(content).hexdigest() != entry.sha256:
         raise ValueError(f"{entry.path} does not match its recorded hash")
     return content

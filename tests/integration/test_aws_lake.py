@@ -6,6 +6,7 @@ PyArrow does not use boto3, so moto runs as a local server rather than patching 
 import argparse
 import gzip
 import json
+import time
 import urllib.request
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -13,11 +14,13 @@ from pathlib import Path
 from typing import Any
 
 import boto3
+import pyarrow as pa
 import pytest
 from moto.server import ThreadedMotoServer
 from pyiceberg import catalog as pyiceberg_catalog
 from pyiceberg.catalog import Catalog
 from pyiceberg.catalog.glue import GlueCatalog
+from pyiceberg.exceptions import CommitFailedException
 
 from tests.aws import BUCKET, REGION, fake_credentials
 from tests.git_upstream import GitUpstream
@@ -25,21 +28,33 @@ from tests.integration.test_daily import commit_catalog, commit_record
 from tests.integration.test_worklist import ADVISORIES, save_matches, save_snapshot
 from tests.lake import cve_record, item, save_cve_changes, save_epss, save_kev
 from vulnlake import cli, dbt, http
-from vulnlake.extract import cve, kev
+from vulnlake.extract import cve, epss, kev, osv
 from vulnlake.lake import catalog as lake_catalog
 from vulnlake.lake.catalog import glue_catalog, local_catalog
-from vulnlake.manifest import MANIFEST_SUFFIX
+from vulnlake.lake.load import load_cve, load_epss, load_kev
+from vulnlake.lake.tables import (
+    ASSET_COMPONENT,
+    CVE_CHANGE,
+    EPSS_DAILY,
+    KEV_SNAPSHOT,
+    MANIFEST,
+    OSV_MATCH,
+    TIMESTAMP,
+    TableDefinition,
+)
+from vulnlake.manifest import MANIFEST_SUFFIX, ManifestEntry
 from vulnlake.remote_raw import RemoteConflictError, RemoteRaw
 
-TABLES = (
-    "ops.manifest",
-    "bronze.kev_snapshot",
-    "bronze.epss_daily",
-    "bronze.cve_change",
-    "bronze.asset_component",
-    "bronze.osv_match",
-)
+DEFINITIONS = (MANIFEST, KEV_SNAPSHOT, EPSS_DAILY, CVE_CHANGE, ASSET_COMPONENT, OSV_MATCH)
+TABLES = tuple(definition.name for definition in DEFINITIONS)
 NOON = datetime(2026, 12, 1, 12, tzinfo=UTC)
+SAMPLES: dict[pa.DataType, Any] = {
+    pa.string(): "x",
+    pa.bool_(): True,
+    pa.float64(): 0.5,
+    pa.date32(): NOON.date(),
+    TIMESTAMP: NOON,
+}
 
 
 @pytest.fixture
@@ -134,6 +149,200 @@ def test_a_second_machine_continues_where_the_first_stopped(
     assert len(cloud_rows("bronze.kev_snapshot")) == 3
     assert not (second / "lake.duckdb").exists()
     assert not (second / "warehouse").exists()
+
+
+class Killed(BaseException):
+    """The process is gone: nothing may catch this."""
+
+
+class FailingUploads:
+    """An S3 client that cannot upload the files of one day."""
+
+    def __init__(self, day: str) -> None:
+        self.client, self.day = boto3.client("s3"), day
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.client, name)
+
+    def put_object(self, **request: Any) -> Any:
+        if self.day in request["Key"]:
+            raise ConnectionError("one upload fails")
+        return self.client.put_object(**request)
+
+
+class DyingUploads(FailingUploads):
+    """An S3 client whose process is killed after one sidecar. The files of one day are slow."""
+
+    sidecars = 0
+
+    def put_object(self, **request: Any) -> Any:
+        if self.day in request["Key"]:
+            time.sleep(0.5)
+        if self.sidecars:
+            raise Killed
+        response = self.client.put_object(**request)
+        self.sidecars += request["Key"].endswith(MANIFEST_SUFFIX)
+        return response
+
+
+@pytest.fixture
+def cve_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitUpstream:
+    upstream = GitUpstream(tmp_path / "cves")
+    monkeypatch.setattr(cve, "URL", upstream.url)
+    return upstream
+
+
+def cloud_cves() -> list[str]:
+    with glue_catalog(BUCKET, REGION) as catalog:
+        table = catalog.load_table("bronze.cve_change").scan().to_arrow()
+    return sorted(table["cve_id"].to_pylist())
+
+
+@pytest.mark.parametrize(
+    ("client", "error"), [(FailingUploads, ConnectionError), (DyingUploads, Killed)]
+)
+def test_a_broken_push_from_a_lost_machine_leaves_no_gap(
+    aws: None,
+    cve_upstream: GitUpstream,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: type[FailingUploads],
+    error: type[BaseException],
+) -> None:
+    commit_record(cve_upstream, "CVE-2026-0001", "2026-12-01T00:00:00Z")
+    run(tmp_path / "first", "extract", "cve")
+    commit_record(cve_upstream, "CVE-2026-0002", "2026-12-02T20:00:00Z")
+    commit_record(cve_upstream, "CVE-2026-0003", "2026-12-03T10:00:00Z")
+    with monkeypatch.context() as patch, pytest.raises(error):
+        broken = RemoteRaw(BUCKET, client("2026-12-02"))  # type: ignore[arg-type]
+        patch.setattr(cli, "_remote", lambda: broken)
+        run(tmp_path / "lost", "extract", "cve")
+
+    commit_record(cve_upstream, "CVE-2026-0004", "2026-12-04T10:00:00Z")
+    run(tmp_path / "new", "extract", "cve")
+    run(tmp_path / "new", "load")
+
+    assert cloud_cves() == [f"CVE-2026-000{n}" for n in range(1, 5)]
+
+
+def test_pull_repairs_a_local_lake_that_has_only_sidecars(
+    aws: None, kev_upstream: GitUpstream, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    laptop = tmp_path / "laptop"
+    commit_catalog(kev_upstream, ["CVE-2026-0001"])
+    run(tmp_path / "hosted", "extract", "kev")
+    run(laptop, "extract", "kev")
+
+    with pytest.raises(SystemExit, match="uv run vulnlake --lake aws pull"):
+        run(laptop, "load", lake="local")
+
+    run(laptop, "pull")
+    assert "raw: pulled 1 raw files" in capsys.readouterr().out
+    run(laptop, "load", lake="local")
+    with local_catalog(laptop) as catalog:
+        assert len(rows(catalog, "bronze.kev_snapshot")) == 1
+
+
+def test_pull_needs_the_aws_lake(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="pull: it reads the bucket"):
+        run(tmp_path, "pull", lake="local")
+
+
+@pytest.mark.parametrize("hosted_first", [True, False])
+def test_machines_that_extracted_the_same_commits_load_them_once(
+    aws: None, cve_upstream: GitUpstream, tmp_path: Path, hosted_first: bool
+) -> None:
+    laptop, hosted = tmp_path / "laptop", tmp_path / "hosted"
+    commit_record(cve_upstream, "CVE-2026-0001", "2026-12-01T00:00:00Z")
+    run(laptop, "extract", "cve")
+    commit_record(cve_upstream, "CVE-2026-0002", "2026-12-02T10:00:00Z")
+    run(laptop, "extract", "cve", lake="local")
+    commit_record(cve_upstream, "CVE-2026-0003", "2026-12-02T15:00:00Z")
+    run(hosted, "extract", "cve")
+
+    for machine in (hosted, laptop) if hosted_first else (laptop, hosted):
+        run(machine, "load")
+
+    assert cloud_cves() == ["CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"]
+    run(laptop, "pull")
+    run(laptop, "load", lake="local")
+    with local_catalog(laptop) as catalog:
+        assert len(rows(catalog, "bronze.cve_change")) == 3
+
+
+@pytest.fixture(params=["local", "aws"])
+def two_writers(
+    request: pytest.FixtureRequest, aws: None, tmp_path: Path
+) -> Iterator[tuple[Catalog, Catalog]]:
+    """Two connections to one lake, as two machines or two shells would have."""
+
+    def connect() -> Catalog:
+        if request.param == "aws":
+            return glue_catalog(BUCKET, REGION)
+        return local_catalog(tmp_path / "data")
+
+    with connect() as first, connect() as second:
+        yield first, second
+
+
+@pytest.mark.parametrize("empty", [True, False])
+@pytest.mark.parametrize("definition", DEFINITIONS, ids=TABLES)
+def test_the_second_of_two_overlapping_writers_fails(
+    two_writers: tuple[Catalog, Catalog], definition: TableDefinition, empty: bool
+) -> None:
+    values = {
+        field.name: None if field.nullable else SAMPLES[field.type] for field in definition.schema
+    }
+    data = pa.Table.from_pylist([values], schema=definition.schema)
+    if not empty:
+        definition.ensure(two_writers[0]).append(data)
+    first, second = (definition.ensure(catalog) for catalog in two_writers)
+
+    first.append(data)
+    with pytest.raises(CommitFailedException):
+        second.append(data)
+
+    assert len(rows(two_writers[0], definition.name)) == (1 if empty else 2)
+
+
+def test_a_table_made_before_the_retry_setting_gets_it_once(
+    two_writers: tuple[Catalog, Catalog],
+) -> None:
+    catalog, _ = two_writers
+    if not catalog.namespace_exists("bronze"):
+        catalog.create_namespace("bronze")
+    catalog.create_table(KEV_SNAPSHOT.name, schema=KEV_SNAPSHOT.schema)
+
+    table = KEV_SNAPSHOT.ensure(catalog)
+
+    assert table.properties["commit.retry.num-retries"] == "0"
+    assert KEV_SNAPSHOT.ensure(catalog).metadata_location == table.metadata_location
+
+
+@pytest.mark.parametrize("load", [load_kev, load_cve])
+@pytest.mark.parametrize("same_source", [True, False])
+def test_the_next_run_repairs_a_load_that_lost_to_another(
+    two_writers: tuple[Catalog, Catalog], tmp_path: Path, load: Any, same_source: bool
+) -> None:
+    """With another source, bronze is written, and only the shared manifest is refused."""
+    first, second = two_writers
+    raw = tmp_path / "raw-files"
+    save_kev(raw, NOON, [item("CVE-1-1")])
+    save_cve_changes(raw, [(NOON, cve_record("CVE-1-1", 5.0))])
+    save_epss(raw, NOON, {"CVE-1-1": 0.2})
+    other = load if same_source else load_epss
+
+    def meanwhile(_: ManifestEntry) -> None:
+        other(first, raw / "raw")
+
+    with pytest.raises(CommitFailedException):
+        load(second, raw / "raw", fetch=meanwhile)
+    load(second, raw / "raw")
+
+    table = "bronze.kev_snapshot" if load is load_kev else "bronze.cve_change"
+    assert len(rows(first, table)) == 1
+    manifest = first.load_table("ops.manifest").scan().to_arrow()["path"].to_pylist()
+    assert len(manifest) == len(set(manifest)) == (1 if same_source else 2)
 
 
 def test_a_crash_between_push_and_load_is_recovered_on_another_machine(
@@ -235,6 +444,36 @@ def test_daily_with_an_epss_gap_still_loads_and_builds_then_fails(
     assert stop.value.code == 1
     assert len(cloud_rows("bronze.kev_snapshot")) == 1
     assert len(cloud_rows("bronze.cve_change")) == 1
+    assert dbt_calls == [(("build",), "aws")]
+
+
+@pytest.mark.parametrize("failing", [["kev"], ["cve"], ["osv"], ["epss"], ["kev", "osv"]])
+def test_daily_loads_what_arrived_and_names_the_sources_that_failed(
+    aws: None,
+    daily_sources: None,
+    dbt_calls: list[tuple[tuple[str, ...], str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    failing: list[str],
+) -> None:
+    def broken(*_: object, **__: object) -> None:
+        raise ConnectionError("source is down")
+
+    for source in failing:
+        monkeypatch.setattr(
+            {"kev": kev, "cve": cve, "osv": osv, "epss": epss}[source], "extract", broken
+        )
+
+    with pytest.raises(SystemExit) as stop:
+        run(tmp_path / "data", "daily", "--from", str(datetime.now(UTC).date()))
+
+    assert stop.value.code == 1
+    assert capsys.readouterr().err == f"daily: failed sources: {', '.join(failing)}\n"
+    assert caplog.text.count("ConnectionError: source is down") == len(failing)
+    assert len(cloud_rows("bronze.kev_snapshot")) == ("kev" not in failing)
+    assert len(cloud_rows("bronze.cve_change")) == ("cve" not in failing)
     assert dbt_calls == [(("build",), "aws")]
 
 
@@ -354,6 +593,7 @@ def test_check_sources_is_allowed_on_aws_without_a_bucket(
     "command",
     [
         ["load"],
+        ["pull"],
         ["daily"],
         ["extract", "kev"],
         ["build"],
@@ -370,11 +610,11 @@ def test_aws_needs_a_bucket(
         run(tmp_path, *command)
 
 
-@pytest.mark.parametrize("command", [["load"], ["daily"], ["extract", "kev"]])
-def test_commands_that_write_bronze_refuse_a_schema_prefix(
+@pytest.mark.parametrize("command", [["load"], ["pull"], ["daily"], ["extract", "kev"]])
+def test_commands_that_use_the_real_raw_files_refuse_a_schema_prefix(
     command: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only dbt knows the prefix, so these would write to the real bronze."""
+    """Only dbt knows the prefix, so these would use the real raw files and bronze."""
 
     def reached(*_: object) -> None:
         raise AssertionError("AWS was reached")

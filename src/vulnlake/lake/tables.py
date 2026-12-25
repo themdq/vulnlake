@@ -4,9 +4,12 @@ from dataclasses import dataclass
 
 import pyarrow as pa
 from pyiceberg.catalog import Catalog
-from pyiceberg.table import Table
+from pyiceberg.table import Table, TableProperties
 from pyiceberg.transforms import MonthTransform
 
+# PyIceberg retries a commit that another writer got ahead of, and an append then always goes
+# through. Both writers may have read the same raw file, so the second one must fail instead.
+_PROPERTIES = {TableProperties.COMMIT_NUM_RETRIES: "0"}
 TIMESTAMP = pa.timestamp("us", tz="UTC")
 
 
@@ -23,12 +26,18 @@ class TableDefinition:
     def ensure(self, catalog: Catalog) -> Table:
         """Open the table, creating it on first use."""
         if catalog.table_exists(self.name):
-            return catalog.load_table(self.name)
+            table = catalog.load_table(self.name)
+            if not _PROPERTIES.items() <= table.properties.items():  # made by an older version
+                with table.transaction() as change:
+                    change.set_properties(_PROPERTIES)
+            return table
         namespace = self.name.split(".")[0]
         # Checked first: on AWS the databases exist and the pipeline may not create one.
         if not catalog.namespace_exists(namespace):
             catalog.create_namespace(namespace)
-        with catalog.create_table_transaction(self.name, schema=self.schema) as transaction:
+        with catalog.create_table_transaction(
+            self.name, schema=self.schema, properties=_PROPERTIES
+        ) as transaction:
             if self.partition_by_month:
                 with transaction.update_spec() as spec:
                     spec.add_field(self.partition_by_month, MonthTransform())
