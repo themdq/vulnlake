@@ -3,7 +3,7 @@
 Answers two questions: which CVEs matter for a software inventory today, and what was publicly known about a CVE on a past date. The headline deliverable is a reproducible backtest against CISA KEV.
 
 - Plan and milestones: `docs/PLAN.md`. Decisions: `docs/adr/`.
-- Status: Milestones 1 to 3 and 5, plus the dashboard, README and Airflow DAG from 6, are built and run locally on live data. The Go API (7) is built too. Rules v1 are frozen. Milestone 4: the lake is on AWS and equals the local one; the hosted run is next. Ask before any AWS change.
+- Status: Milestones 1 to 3 and 5, plus the dashboard, README and Airflow DAG from 6, are built and run locally on live data. The Go API (7) is built too. Rules v1 are frozen. Milestone 4 is done: the lake is on AWS, equals the local one, and `daily.yml` updates it when started by hand. Next: 7 unattended days on the Airflow server, the cost table and the final number. Ask before any AWS change.
 
 ## Ask first
 - Any git push.
