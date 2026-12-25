@@ -57,6 +57,32 @@ class Worklist:
     """Package, advisory and summary. These have no KEV, EPSS or SSVC data to rank them by."""
 
 
+def days(connection: duckdb.DuckDBPyConnection) -> dict[str, list[date]]:
+    """Every asset that ever had a match, and the days that can be shown for it, newest first.
+
+    Before the first match there is nothing to say, which is not the same as nothing to upgrade.
+    The connection must use UTC.
+    """
+    found: dict[str, list[date]] = {}
+    for asset_id, day in connection.execute(
+        """
+        select a.asset_id, d.as_of_date
+        from (
+            select asset_id, min(valid_from) as first_match
+            from silver.component_vuln group by asset_id
+        ) as a
+        -- A row for every EPSS day, even if no asset has anything left to fix on it.
+        left join (select distinct as_of_date from gold.backtest_workload) as d
+            on d.as_of_date > a.first_match
+        order by a.asset_id, d.as_of_date desc
+        """
+    ).fetchall():
+        found.setdefault(asset_id, [])
+        if day is not None:
+            found[asset_id].append(day)
+    return found
+
+
 def read(
     connection: duckdb.DuckDBPyConnection,
     asset_id: str,
@@ -65,16 +91,21 @@ def read(
 ) -> Worklist:
     """One day, or the newest there is. `tiers` go from most to least urgent.
 
-    The connection must use UTC.
+    Without packages, nothing was left to upgrade. The connection must use UTC.
     """
-    if as_of is None:
-        ((as_of,),) = connection.execute(
-            "select max(as_of_date) from gold.asset_deadline where asset_id = ?", [asset_id]
-        ).fetchall()
-    if as_of is None:
+    known = days(connection)
+    if asset_id not in known:
         raise LookupError(
-            f"no deadlines for {asset_id!r}. It needs an OSV match and a later EPSS file: "
-            "run `vulnlake daily`"
+            f"no worklist for {asset_id!r}: either it is not in config/assets.yml, "
+            "or no advisory ever matched it"
+        )
+    if as_of is None and known[asset_id]:
+        as_of = known[asset_id][0]
+    if as_of is None or as_of not in known[asset_id]:
+        raise LookupError(
+            f"no worklist for {asset_id!r} on {as_of or 'any day yet'}: a day must be after the "
+            "first match and in the backtest, with an EPSS file for the day before. "
+            "Run `vulnlake daily`"
         )
     visible = """
         from silver.component_vuln as v
@@ -113,12 +144,32 @@ def read(
 
 
 def render(work: Worklist, tiers: list[str]) -> str:
+    lines = [f"# Worklist for {work.asset_id}", ""]
+    if work.packages:
+        lines += _upgrades(work, tiers)
+    else:
+        lines.append(f"As of {work.as_of} 00:00 UTC: nothing to upgrade for a known CVE.")
+    if work.without_cve:
+        lines += ["", "## Advisories without a CVE", "", "Nothing to rank these by. Read them."]
+        lines += [""]
+        lines += [f"- {name}: {osv_id} {text or ''}" for name, osv_id, text in work.without_cve]
+    if work.packages:
+        assumed = [cve.ssvc_assumed for package in work.packages for cve in package.cves.values()]
+        lines += [
+            "",
+            f"{sum(assumed)} of {len(assumed)} deadlines assume a missing SSVC value: the worst "
+            "case for CVEs in KEV, the best case otherwise.",
+            "Upgrades are the first fixed release in each advisory. Check for breaking changes.",
+            "Deadlines are our reading of CISA BOD 26-04, not compliance advice.",
+        ]
+    return "\n".join([*lines, ""])
+
+
+def _upgrades(work: Worklist, tiers: list[str]) -> list[str]:
+    """The packages, then every CVE."""
     cves = [cve for package in work.packages for cve in package.cves.values()]
     overdue = sum(cve.due is not None and cve.due < work.as_of for cve in cves)
-    assumed = sum(cve.ssvc_assumed for cve in cves)
     lines = [
-        f"# Worklist for {work.asset_id}",
-        "",
         f"As of {work.as_of} 00:00 UTC: {len(work.packages)} packages to upgrade for "
         f"{len(cves)} CVEs, {overdue} overdue.",
         "",
@@ -149,16 +200,4 @@ def render(work: Worklist, tiers: list[str]) -> str:
                 f"| {package.name} | {cve_id} | {cve.due or 'next upgrade'} | {outcome} "
                 f"| {cve.tier} | {cve.reason or ''} | {cve.upgrade_to or 'none'} |"
             )
-    if work.without_cve:
-        lines += ["", "## Advisories without a CVE", "", "Nothing to rank these by. Read them."]
-        lines += [""]
-        lines += [f"- {name}: {osv_id} {text or ''}" for name, osv_id, text in work.without_cve]
-    lines += [
-        "",
-        f"{assumed} of {len(cves)} deadlines assume a missing SSVC value: the worst case for CVEs "
-        "in KEV, the best case otherwise.",
-        "Upgrades are the first fixed release in each advisory. Check for breaking changes.",
-        "Deadlines are our reading of CISA BOD 26-04, not compliance advice.",
-        "",
-    ]
-    return "\n".join(lines)
+    return lines

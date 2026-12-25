@@ -22,15 +22,13 @@ RULE_NAMES = {
 
 
 def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> None:
-    days = connection.execute(
-        "select distinct asset_id, as_of_date from gold.asset_deadline order by 1, 2 desc"
-    ).fetchall()
+    days = {asset: found for asset, found in worklist.days(connection).items() if found}
     if not days:
         st.info("No matches yet. Run `uv run vulnlake daily`.")
         return
     left, right = st.columns(2)
-    asset = left.selectbox("Asset", sorted({asset for asset, _ in days}))
-    day = right.selectbox("As of 00:00 UTC on", [day for name, day in days if name == asset])
+    asset = left.selectbox("Asset", list(days))
+    day = right.selectbox("As of 00:00 UTC on", days[asset])
     work = worklist.read(connection, asset, tiers, as_of=day)
 
     cves = [cve for package in work.packages for cve in package.cves.values()]
@@ -65,9 +63,12 @@ def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> No
             }
             for cve_id, cve in package.cves.items()
         ]
-    st.dataframe(pd.DataFrame(upgrades), hide_index=True)
-    with st.expander("Every CVE"):
-        st.dataframe(pd.DataFrame(details), hide_index=True)
+    if work.packages:
+        st.dataframe(pd.DataFrame(upgrades), hide_index=True)
+        with st.expander("Every CVE"):
+            st.dataframe(pd.DataFrame(details), hide_index=True)
+    else:
+        st.info("Nothing to upgrade for a known CVE.")
     if work.without_cve:
         with st.expander(f"{len(work.without_cve)} advisories without a CVE"):
             st.dataframe(

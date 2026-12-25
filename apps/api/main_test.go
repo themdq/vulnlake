@@ -34,14 +34,22 @@ var tables = map[string]string{
 			('CVE-1-1', timestamptz '2026-07-04 18:00:00+00', null, false, null, null)
 		) as t(cve_id, valid_from, valid_to, is_listed, date_added, ransomware_use)`,
 	"silver.component_vuln": `
-		select 'web' as asset_id, * from (values
-			('pkg:pypi/a@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', cast(null as timestamptz)),
-			('pkg:pypi/b@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', null),
-			('pkg:pypi/a@1', 'CVE-1-2', timestamptz '2026-07-01 00:00:00+00', null),
-			('pkg:pypi/old@1', 'CVE-1-2', timestamptz '2026-07-01 00:00:00+00', timestamptz '2026-07-02 12:00:00+00')
-		) as t(purl, cve_id, valid_from, valid_to)`,
+		select * from (values
+			('web', 'pkg:pypi/a@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', cast(null as timestamptz)),
+			('web', 'pkg:pypi/b@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', null),
+			('web', 'pkg:pypi/a@1', 'CVE-1-2', timestamptz '2026-07-01 00:00:00+00', null),
+			('web', 'pkg:pypi/old@1', 'CVE-1-2', timestamptz '2026-07-01 00:00:00+00', timestamptz '2026-07-02 12:00:00+00'),
+			('worker', 'pkg:pypi/a@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', timestamptz '2026-07-02 12:00:00+00'),
+			('new', 'pkg:pypi/a@1', 'CVE-1-1', timestamptz '2026-07-03 06:00:00+00', null)
+		) as t(asset_id, purl, cve_id, valid_from, valid_to)`,
+	"gold.backtest_workload": `
+		select * from (values
+			('signal', date '2026-07-02'), ('epss_only', date '2026-07-02'),
+			('signal', date '2026-07-03'), ('epss_only', date '2026-07-03')
+		) as t(rule_name, as_of_date)`,
 	"gold.asset_deadline": `
 		select * from (values
+			(date '2026-07-02', 'worker', 'CVE-1-1', 'Severe', 'cvss_at_least 9.0', false, '60D', true, date '2026-07-01', date '2026-08-30'),
 			(date '2026-07-02', 'web', 'CVE-1-1', 'Severe', 'cvss_at_least 9.0', false, '60D', true, date '2026-07-01', date '2026-08-30'),
 			(date '2026-07-03', 'web', 'CVE-1-2', 'Backlog', null, false, 'FSU', false, date '2026-07-01', null),
 			(date '2026-07-03', 'web', 'CVE-1-1', 'Exploited', 'kev_listed', true, '3DF', false, date '2026-07-01', date '2026-07-04')
@@ -55,21 +63,26 @@ const summary = `{"rules":"v1","caveat":"KEV listing is not first exploitation."
 func fixture(t *testing.T) string {
 	t.Helper()
 	folder := t.TempDir()
-	db, err := sql.Open("duckdb", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	for name, query := range tables {
-		path := filepath.Join(folder, name+".parquet")
-		if _, err := db.Exec(fmt.Sprintf("copy (%s) to '%s' (format parquet)", query, path)); err != nil {
-			t.Fatal(name, err)
-		}
+		writeTable(t, folder, name, query)
 	}
 	if err := os.WriteFile(filepath.Join(folder, "backtest_summary.json"), []byte(summary), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return folder
+}
+
+func writeTable(t *testing.T, folder, name, query string) {
+	t.Helper()
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	path := filepath.Join(folder, name+".parquet")
+	if _, err := db.Exec(fmt.Sprintf("copy (%s) to '%s' (format parquet)", query, path)); err != nil {
+		t.Fatal(name, err)
+	}
 }
 
 // get checks every answer against openapi.yaml, so the file cannot drift from the code.
@@ -168,6 +181,31 @@ func TestWorklistForAPastDay(t *testing.T) {
 	}
 }
 
+func TestAKnownAssetWithNothingLeftHasAnEmptyWorklist(t *testing.T) {
+	folder := fixture(t)
+	for _, target := range []string{"/v1/assets/worker/worklist", "/v1/assets/worker/worklist?as_of=2026-07-03"} {
+		status, body := get(t, folder, target)
+		if status != 200 || body["as_of"] != "2026-07-03" {
+			t.Errorf("%s: got %d %v", target, status, body)
+			continue
+		}
+		if items, isList := body["items"].([]any); !isList || len(items) != 0 {
+			t.Errorf("%s: items are %v", target, body["items"])
+		}
+	}
+	if _, body := get(t, folder, "/v1/assets/worker/worklist?as_of=2026-07-02"); len(body["items"].([]any)) != 1 {
+		t.Errorf("before it was fixed: got %v", body)
+	}
+}
+
+func TestEpssDaysFromBeforeTheBacktestGiveNoWorklist(t *testing.T) {
+	folder := fixture(t)
+	writeTable(t, folder, "gold.backtest_workload", "select 'signal' as rule_name, date '2026-06-01' as as_of_date where false")
+	if status, body := get(t, folder, "/v1/assets/web/worklist"); status != 404 {
+		t.Errorf("got %d %v", status, body)
+	}
+}
+
 func TestBadRequests(t *testing.T) {
 	folder := fixture(t)
 	for target, want := range map[string]int{
@@ -177,6 +215,9 @@ func TestBadRequests(t *testing.T) {
 		"/v1/cves/CVE-9-9":                          404,
 		"/v1/assets/nope/worklist":                  404,
 		"/v1/assets/web/worklist?as_of=2020-01-01":  404,
+		"/v1/assets/web/worklist?as_of=2026-07-01":  404, // matched only at that midnight
+		"/v1/assets/web/worklist?as_of=2026-07-04":  404, // no EPSS scores yet
+		"/v1/assets/new/worklist":                   404, // matched after the newest day began
 		"/v1/assets/web/worklist?as_of=2026-07-02x": 400,
 		"/v1/assets/x'%20or%20'1'='1/worklist":      404,
 	} {
@@ -232,7 +273,9 @@ func TestBacktestIsServedAsWritten(t *testing.T) {
 }
 
 func TestHealth(t *testing.T) {
-	if status, body := get(t, fixture(t), "/healthz"); status != 200 || body["newest_day"] != "2026-07-03" {
+	folder := fixture(t)
+	writeTable(t, folder, "gold.asset_deadline", tables["gold.asset_deadline"]+" where false") // nothing left to fix
+	if status, body := get(t, folder, "/healthz"); status != 200 || body["newest_day"] != "2026-07-03" {
 		t.Errorf("got %d %v", status, body)
 	}
 	if status, _ := get(t, t.TempDir(), "/healthz"); status != 503 {

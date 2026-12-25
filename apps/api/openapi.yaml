@@ -40,12 +40,15 @@ paths:
   /v1/assets/{id}/worklist:
     get:
       summary: Every CVE matched to an asset, soonest deadline first
+      description: >
+        404 means an asset that is unknown or never had a match, or a day without data for it:
+        no EPSS scores, or before its first match.
       parameters:
         - {name: id, in: path, required: true, schema: {type: string}}
         - {name: as_of, in: query, description: The newest day if left out, schema: {type: string, format: date}}
       responses:
         "200":
-          description: One item per CVE
+          description: One item per CVE. Empty means that nothing is left to fix
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Worklist"}

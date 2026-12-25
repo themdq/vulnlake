@@ -140,7 +140,7 @@ func (a *api) from(table string) string {
 
 func (a *api) health(r *http.Request) (any, error) {
 	var newest *time.Time
-	query := "select max(as_of_date) from " + a.from("gold.asset_deadline")
+	query := "select max(as_of_date) from " + a.from("gold.backtest_workload")
 	if err := a.db.QueryRowContext(r.Context(), query).Scan(&newest); err != nil {
 		log.Printf("health: %v", err)
 		return nil, problem{http.StatusServiceUnavailable, "the extract cannot be read"}
@@ -220,16 +220,8 @@ func (a *api) worklist(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if asOf == nil {
-		var newest *time.Time
-		query := "select max(as_of_date) from " + a.from("gold.asset_deadline") + " where asset_id = $1"
-		if err := a.db.QueryRowContext(r.Context(), query, asset).Scan(&newest); err != nil {
-			return nil, err
-		}
-		asOf = day(newest)
-	}
-	if asOf == nil {
-		return nil, problem{http.StatusNotFound, "no worklist for this asset"}
+	if asOf, err = a.worklistDay(r.Context(), asset, asOf); err != nil {
+		return nil, err
 	}
 	query := `
 		select d.cve_id, cast(to_json(list_sort(list(distinct v.purl))) as varchar), d.tier, d.reason, d.kev_listed,
@@ -265,10 +257,34 @@ func (a *api) worklist(r *http.Request) (any, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(items) == 0 {
-		return nil, problem{http.StatusNotFound, "no worklist for this asset on that day"}
-	}
 	return map[string]any{"asset_id": asset, "as_of": *asOf, "items": items}, nil
+}
+
+// worklistDay is the wanted day, or the newest one. An empty list on it means that nothing is
+// left to fix, so a day that says nothing about the asset is an error: one without EPSS scores,
+// or from before the first match. The same rule as days() in worklist.py.
+func (a *api) worklistDay(ctx context.Context, asset string, wanted *string) (*string, error) {
+	query := `
+		select any_value(a.first_match) is not null, max(d.as_of_date)
+		from (
+			select min(valid_from) as first_match
+			from ` + a.from("silver.component_vuln") + ` where asset_id = $1
+		) as a
+		left join ` + a.from("gold.backtest_workload") + ` as d
+			on d.as_of_date > a.first_match
+			and ($2 is null or d.as_of_date = cast($2 as date))`
+	var known bool
+	var found *time.Time
+	if err := a.db.QueryRowContext(ctx, query, asset, wanted).Scan(&known, &found); err != nil {
+		return nil, err
+	}
+	if !known {
+		return nil, problem{http.StatusNotFound, "unknown asset, or nothing ever matched it"}
+	}
+	if found == nil {
+		return nil, problem{http.StatusNotFound, "no data for this asset on that day, or none yet"}
+	}
+	return day(found), nil
 }
 
 func (a *api) backtest(*http.Request) (any, error) {
