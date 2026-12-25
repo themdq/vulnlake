@@ -17,7 +17,8 @@ FROM python:3.14-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home airflow \
-    && install -d -o airflow -g airflow /srv/vulnlake /srv/vulnlake/data /home/airflow/airflow/logs
+    && install -d -o airflow -g airflow /srv/vulnlake /srv/vulnlake/data \
+        /home/airflow/airflow /home/airflow/airflow/logs
 WORKDIR /srv/vulnlake
 COPY --from=build --chown=airflow /srv/vulnlake ./
 COPY --chown=airflow config config
