@@ -65,7 +65,7 @@ All decisions are in [docs/adr](docs/adr), and the plan is in [docs/PLAN.md](doc
 
 ## Status
 
-Runs locally. Not built yet: the AWS version (S3, Glue, Athena), a hosted scheduled run (the Airflow DAG in `airflow/` works locally) and the final backtest number.
+Runs locally and on AWS (S3, Glue, Athena). On 2026-12-24 both held the same rows in all 13 tables, 80 million in total, and gave the same backtest result: `uv run vulnlake compare`. Still open: a week of unattended hosted runs and the final backtest number.
 
 ## Data and credits
 
