@@ -95,16 +95,19 @@ def known_at(content: bytes, day: date) -> datetime:
 def _inspect(content: bytes, day: date) -> tuple[Status, datetime]:
     """The file's status and `known_at`, from unzipping it once.
 
-    A damaged file, or one that says it holds another day's scores, is quarantined, so the
-    next run fetches the day again.
+    A damaged file, or one whose header date is unreadable or for another day, is
+    quarantined, so the next run fetches the day again.
     """
     end_of_day = datetime.combine(day, time(23, 59, 59), tzinfo=UTC)
     try:
         header = gzip.decompress(content).split(b"\n", 1)[0]
-    except OSError, EOFError, zlib.error:
+        if not (match := _SCORE_DATE.match(header)):
+            return "ok", end_of_day
+        written = match[1].decode()
+        stamp = datetime.fromisoformat(written)
+    except OSError, EOFError, zlib.error, ValueError:
         return "quarantined", end_of_day
-    if not (match := _SCORE_DATE.match(header)):
-        return "ok", end_of_day
-    stamp = datetime.fromisoformat(match[1].decode()).astimezone(UTC)
-    status: Status = "ok" if stamp.date() == day else "quarantined"
+    # The day as written, which is what the parser checks. A time without a zone is UTC.
+    status: Status = "ok" if written[:10] == day.isoformat() else "quarantined"
+    stamp = stamp.replace(tzinfo=stamp.tzinfo or UTC).astimezone(UTC)
     return status, end_of_day if stamp.time() == time.min else stamp

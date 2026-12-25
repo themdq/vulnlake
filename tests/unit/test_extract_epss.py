@@ -1,4 +1,6 @@
 import gzip
+import time
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -13,6 +15,21 @@ NOW = datetime(2026, 6, 20, 12, tzinfo=UTC)
 def scores(day: date) -> bytes:
     header = f"#model_version:v2026.06.15,score_date:{day}T12:03:06Z"
     return gzip.compress(f"{header}\ncve,epss,percentile\nCVE-1-1,0.5,0.9\n".encode())
+
+
+def stamped(stamp: str) -> bytes:
+    header = f"#model_version:v2026.06.15,score_date:{stamp}"
+    return gzip.compress(f"{header}\ncve,epss\nCVE-1-1,0.5\n".encode())
+
+
+@pytest.fixture
+def moscow_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A machine whose local zone is not UTC."""
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "Europe/Moscow")
+        time.tzset()
+        yield
+    time.tzset()
 
 
 class FakeSite:
@@ -92,6 +109,42 @@ def test_file_of_another_day_is_quarantined_and_fetched_again(tmp_path: Path) ->
 
     run(tmp_path, FakeSite(), day, day)
     assert list(current_entries(tmp_path, "epss")) == ["2026-06-15"]
+
+
+@pytest.mark.parametrize(
+    ("stamp", "known"),
+    [
+        ("2026-06-15", "2026-06-15T23:59:59+00:00"),
+        ("2026-06-15T00:00:00", "2026-06-15T23:59:59+00:00"),
+        ("2026-06-15T12:03:06", "2026-06-15T12:03:06+00:00"),
+        ("2026-06-15T01:00:00+03:00", "2026-06-14T22:00:00+00:00"),
+    ],
+)
+@pytest.mark.usefixtures("moscow_time")
+def test_the_day_is_the_one_written_in_the_header(tmp_path: Path, stamp: str, known: str) -> None:
+    day = date(2026, 6, 15)
+
+    result = epss.extract(
+        raw_root=tmp_path, first=day, last=day, fetched_at=NOW, get=lambda _: stamped(stamp)
+    )
+
+    (entry,) = result.entries
+    assert (entry.status, entry.known_at) == ("ok", datetime.fromisoformat(known))
+
+
+@pytest.mark.parametrize("stamp", ["2026-13-45", "junk"])
+def test_unreadable_date_is_quarantined_and_later_days_are_saved(
+    tmp_path: Path, stamp: str
+) -> None:
+    first, last = date(2026, 6, 15), date(2026, 6, 16)
+
+    def get(url: str) -> bytes:
+        return stamped(stamp) if str(first) in url else scores(last)
+
+    result = epss.extract(raw_root=tmp_path, first=first, last=last, fetched_at=NOW, get=get)
+
+    assert [entry.status for entry in result.entries] == ["quarantined", "ok"]
+    assert result.entries[0].known_at == datetime(2026, 6, 15, 23, 59, 59, tzinfo=UTC)
 
 
 def test_file_without_a_header_is_ok(tmp_path: Path) -> None:
