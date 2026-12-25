@@ -119,10 +119,14 @@ components:
     Backtest:
       type: object
       additionalProperties: false
-      required: [rules, caveat, periods]
+      required: [rules, caveat, days_without_epss, periods]
       properties:
         rules: {type: string}
         caveat: {type: string}
+        days_without_epss:
+          type: array
+          items: {type: string, format: date}
+          description: Days whose listings were judged without EPSS scores, so rates can be too low
         periods:
           type: array
           items:

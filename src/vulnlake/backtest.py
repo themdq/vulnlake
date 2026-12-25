@@ -96,21 +96,6 @@ def _window(first: date, last: date, known_through: date) -> dict[str, date]:
     return {"first": first, "last": last, "known_before": known_before}
 
 
-def _days_without_scores(
-    connection: duckdb.DuckDBPyConnection, first: date, last: date, *, known_through: date
-) -> list[date]:
-    """Days of counted listings that have no EPSS file for the day before, so no workload."""
-    rows = connection.execute(
-        f"""
-        select distinct as_of_date from gold.backtest_event
-        where {_COUNTED} and as_of_date not in (select as_of_date from gold.backtest_workload)
-        order by 1
-        """,
-        _window(first, last, known_through),
-    ).fetchall()
-    return [day for (day,) in rows]
-
-
 def render(rules: str, periods: dict[str, list[Result]], *, first: date, last: date) -> str:
     """The result as Markdown. A catch rate never appears without its interval and workload."""
     lines = [
@@ -178,6 +163,27 @@ def periods_of(rules: dict[str, Any], last: date) -> list[tuple[str, date, date]
     ]
 
 
+def days_without_epss(
+    connection: duckdb.DuckDBPyConnection, rules: dict[str, Any], last: date
+) -> list[date]:
+    """Days of counted listings with no EPSS file for the day before, so with no workload.
+
+    Their listings are judged without scores, so rules that need EPSS can only miss them.
+    """
+    days = []
+    for _, start, end in periods_of(rules, last):
+        rows = connection.execute(
+            f"""
+            select distinct as_of_date from gold.backtest_event
+            where {_COUNTED} and as_of_date not in (select as_of_date from gold.backtest_workload)
+            order by 1
+            """,
+            _window(start, end, last),
+        ).fetchall()
+        days += [day for (day,) in rows]
+    return days
+
+
 def summary(
     connection: duckdb.DuckDBPyConnection, rules: dict[str, Any], last: date
 ) -> dict[str, Any]:
@@ -199,7 +205,12 @@ def summary(
         ]
         periods.append({"name": name, "first": str(start), "last": str(end), "results": results})
     caveat = "KEV listing is not first exploitation. Only the final period is a fair test."
-    return {"rules": rules["version"], "caveat": caveat, "periods": periods}
+    return {
+        "rules": rules["version"],
+        "caveat": caveat,
+        "days_without_epss": [str(day) for day in days_without_epss(connection, rules, last)],
+        "periods": periods,
+    }
 
 
 def write_report(
@@ -211,21 +222,16 @@ def write_report(
     without EPSS scores would make the rate wrong, so nothing is written if there are any.
     """
     first: date = rules["backtest"]["first_listing_day"]
-    windows = periods_of(rules, last)
     with duckdb.connect(str(database), read_only=True) as connection:
-        gaps = [
-            str(day)
-            for _, start, end in windows
-            for day in _days_without_scores(connection, start, end, known_through=last)
-        ]
-        if gaps:
+        if gaps := days_without_epss(connection, rules, last):
             raise LookupError(
-                f"backtest: not written. There are KEV listings but no EPSS scores for "
-                f"{', '.join(gaps)}"
+                "backtest: not written. These days have KEV listings but no EPSS file for the day "
+                f"before: {', '.join(map(str, gaps))}. Run `vulnlake daily`. If FIRST never "
+                "publishes the file, a person must decide what to do with those listings"
             )
         periods = {
             name: read_results(connection, start, end, known_through=last)
-            for name, start, end in windows
+            for name, start, end in periods_of(rules, last)
         }
     folder.mkdir(parents=True, exist_ok=True)
     report = folder / f"{rules['version']}.md"

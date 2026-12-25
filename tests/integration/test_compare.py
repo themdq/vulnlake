@@ -134,6 +134,16 @@ def test_each_backtest_comes_from_its_own_side(lakes: Path, compare: Compare) ->
     assert "signal: caught 4 of 9" in remote
 
 
+def test_days_judged_without_epss_are_named(lakes: Path, compare: Compare) -> None:
+    change(lakes, "delete from gold.backtest_workload where as_of_date = '2026-07-02'")
+
+    _, output = compare()
+
+    local, remote = output.split("backtest, local")[1].split("backtest, AWS")
+    assert "without EPSS scores: 2026-07-02" in local
+    assert "without EPSS scores" not in remote
+
+
 @pytest.mark.parametrize(
     ("sql", "counts"),
     [

@@ -88,7 +88,13 @@ def show_backtest(connection: duckdb.DuckDBPyConnection, today: date) -> None:
         "not detection of attacks."
     )
     yesterday = today - timedelta(days=1)
-    for name, first, last in backtest.periods_of(dbt.load_rules(), yesterday):
+    rules = dbt.load_rules()
+    if gaps := backtest.days_without_epss(connection, rules, yesterday):
+        st.warning(
+            f"There is no EPSS file for the day before {', '.join(map(str, gaps))}. Listings on "
+            "those days are judged without EPSS scores, so the rates below can be too low."
+        )
+    for name, first, last in backtest.periods_of(rules, yesterday):
         st.subheader(name)
         results = backtest.read_results(connection, first, last, known_through=yesterday)
         if not results:

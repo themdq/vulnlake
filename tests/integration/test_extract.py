@@ -3,6 +3,7 @@
 import json
 from datetime import date
 from pathlib import Path
+from shutil import copytree
 
 import duckdb
 import pytest
@@ -142,6 +143,7 @@ def test_summary_gives_each_rate_with_its_interval_and_workload(extract: Path) -
     assert signal["interval"][0] < signal["rate"] < signal["interval"][1]
     assert signal["flagged_per_day"] > 0
     assert summary["periods"][1]["results"] == []
+    assert summary["days_without_epss"] == []
 
 
 def test_writing_again_replaces_the_extract(extract: Path, backtest_lake: Path) -> None:  # noqa: F811
@@ -176,6 +178,22 @@ def test_dashboard_never_shows_a_rate_without_interval_workload_and_caveat(app: 
     (table,) = [t.value for t in app.dataframe if "Caught" in t.value.columns]
     assert {"Rate", "95% interval", "Flagged per day"} <= set(table.columns)
     assert any("not first exploitation" in text.value for text in app.markdown)
+
+
+def test_dashboard_warns_about_listings_judged_without_epss(
+    app: AppTest, extract: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert not app.warning
+    folder = copytree(extract, tmp_path / "gap")
+    table = "gold.backtest_workload.parquet"
+    duckdb.connect().execute(
+        f"copy (from '{extract / table}' where as_of_date <> '2026-07-02') to '{folder / table}'"
+    )
+    monkeypatch.setenv("VULNLAKE_EXTRACT", str(folder))
+    app.run()
+    assert not app.exception
+    (warning,) = app.warning
+    assert "2026-07-02" in warning.value
 
 
 def test_dashboard_does_not_offer_a_future_day(app: AppTest) -> None:

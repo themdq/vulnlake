@@ -277,6 +277,8 @@ def render_table(result: TableResult) -> str:
 def render_summary(side: str, summary: dict[str, Any]) -> str:
     """A catch rate never appears without its interval and workload."""
     lines = [f"backtest, {side}, rules {summary['rules']}"]
+    if days := summary["days_without_epss"]:
+        lines.append(f"  listings judged without EPSS scores: {', '.join(days)}")
     for period in summary["periods"]:
         lines.append(f"  {period['name']}")
         for result in period["results"]:

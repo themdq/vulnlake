@@ -282,14 +282,21 @@ def test_a_late_commit_counts_in_its_period_once_the_run_has_passed_it(
     assert signal["caught"] + signal["missed"] == judged
 
 
-def test_report_refuses_a_listing_on_a_day_without_a_workload(lake: Path, tmp_path: Path) -> None:
+@pytest.fixture
+def lake_with_gap(lake: Path, tmp_path: Path) -> Path:
+    """Without the EPSS file that the listings of 07-02 are judged with."""
     copyfile(lake, tmp_path / "lake.duckdb")
     with duckdb.connect(str(tmp_path / "lake.duckdb")) as connection:
         connection.execute("delete from gold.backtest_workload where as_of_date = '2026-07-02'")
+    return tmp_path / "lake.duckdb"
 
-    with pytest.raises(LookupError, match="2026-07-02"):
+
+def test_report_refuses_a_listing_on_a_day_without_epss(
+    lake_with_gap: Path, tmp_path: Path
+) -> None:
+    with pytest.raises(LookupError, match=r"2026-07-02.*person must decide"):
         write_report(
-            tmp_path / "lake.duckdb",
+            lake_with_gap,
             tmp_path / "raw",
             tmp_path / "out",
             rules=dbt.load_rules(),
@@ -297,6 +304,18 @@ def test_report_refuses_a_listing_on_a_day_without_a_workload(lake: Path, tmp_pa
         )
 
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(("last", "days"), [(1, []), (5, ["2026-07-02"])])
+def test_summary_names_days_without_epss_but_still_counts_them(
+    lake_with_gap: Path, last: int, days: list[str]
+) -> None:
+    with duckdb.connect(str(lake_with_gap), read_only=True) as connection:
+        found = summary(connection, dbt.load_rules(), date(2026, 7, last))
+    assert found["days_without_epss"] == days
+    if days:
+        (signal,) = [r for r in found["periods"][0]["results"] if r["rule"] == "signal"]
+        assert (signal["caught"], signal["missed"]) == (4, 5)
 
 
 def test_as_of_command_answers_for_one_cve_and_date(

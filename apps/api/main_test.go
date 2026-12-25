@@ -56,7 +56,7 @@ var tables = map[string]string{
 		) as t(as_of_date, asset_id, cve_id, tier, reason, kev_listed, bod_outcome, ssvc_assumed, clock_start, due_date)`,
 }
 
-const summary = `{"rules":"v1","caveat":"KEV listing is not first exploitation.","periods":[
+const summary = `{"rules":"v1","caveat":"KEV listing is not first exploitation.","days_without_epss":["2026-07-02"],"periods":[
 	{"name":"Exploratory","first":"2026-06-16","last":"2026-12-23","results":[
 		{"rule":"signal","caught":39,"missed":156,"unpublished":54,"rate":0.2,"interval":[0.15,0.262],"flagged_per_day":29197,"population":375000}]}]}`
 
