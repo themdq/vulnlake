@@ -1,6 +1,7 @@
 """How dbt is started for each lake, and what it would then read and write. No AWS."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,12 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("VULNLAKE_BUCKET", "some-bucket")
     monkeypatch.delenv("VULNLAKE_SCHEMA_PREFIX", raising=False)
     monkeypatch.delenv("VULNLAKE_DUCKDB", raising=False)
+    monkeypatch.delenv("VULNLAKE_DUCKDB_MEMORY", raising=False)
+
+
+@pytest.mark.parametrize("name", ["DBT_TARGET_PATH", "DBT_LOG_PATH"])
+def test_dbt_writes_outside_the_repository_during_tests(name: str) -> None:
+    assert not Path(os.environ[name]).is_relative_to(Path.cwd())
 
 
 @pytest.mark.parametrize(("lake", "database"), [("local", "x.duckdb"), ("aws", None)])
@@ -84,3 +91,29 @@ def test_aws_profile(prefix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         "schema": f"{prefix}silver",
         "threads": "4",
     }
+
+
+@pytest.mark.parametrize(("setting", "limit"), [(None, "1.3 GiB"), ("300MB", "286.1 MiB")])
+def test_duckdb_has_a_memory_limit(
+    setting: str | None, limit: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if setting:
+        monkeypatch.setenv("VULNLAKE_DUCKDB_MEMORY", setting)
+    query = "select current_setting('memory_limit') as memory_limit"
+
+    output = dbt.run(
+        tmp_path / "lake.duckdb", "--quiet", "show", "--inline", query, "--output", "json"
+    )
+
+    assert json.loads(output[output.index("{") :])["show"] == [{"memory_limit": limit}]
+
+
+def test_warnings_are_the_tests_that_warned_and_their_row_counts() -> None:
+    output = """\
+15:30:01  1 of 3 START test one_key_is_unique ............ [RUN]
+15:30:01  1 of 3 PASS one_key_is_unique .................. [PASS in 0.02s]
+15:30:01  2 of 3 WARN 12 days_all_have_scores ............ [WARN 12 in 0.02s]
+15:30:02  Warning in test days_all_have_scores (tests/days_all_have_scores.sql)
+15:30:02  Done. PASS=2 WARN=1 ERROR=0 SKIP=0 NO-OP=0 TOTAL=3
+"""
+    assert dbt.warnings(output) == [("days_all_have_scores", 12)]

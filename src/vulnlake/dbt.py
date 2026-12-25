@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -55,3 +56,9 @@ def run(
     if result.returncode:
         raise DbtError(result.stdout + result.stderr)
     return result.stdout
+
+
+def warnings(output: str) -> list[tuple[str, int]]:
+    """The tests that only warned, each with the number of rows it found."""
+    found = re.findall(r" of \d+ WARN (\d+) (\S+)", output)
+    return [(name, int(rows)) for rows, name in found]

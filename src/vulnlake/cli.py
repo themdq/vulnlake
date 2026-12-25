@@ -283,7 +283,9 @@ def _yesterday() -> date:
 
 
 def _build(args: argparse.Namespace) -> None:
-    dbt.run(args.database, "build", lake=args.lake)
+    output = dbt.run(args.database, "build", lake=args.lake)
+    for test, rows in dbt.warnings(output):
+        print(f"dbt: warning: {test}, rows: {rows}", file=sys.stderr)
     if args.lake == "local":
         extract_parquet.write(
             args.database, args.data_dir / "extract", dbt.load_rules(), _yesterday()

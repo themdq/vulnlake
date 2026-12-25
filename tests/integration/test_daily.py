@@ -9,7 +9,8 @@ import duckdb
 import pytest
 
 from tests.git_upstream import GitUpstream
-from vulnlake import cli, http
+from tests.lake import cve_record, item, save_cve_changes, save_epss, save_kev
+from vulnlake import cli, dbt, http
 from vulnlake.extract import cve, kev
 
 TODAY = datetime.now(UTC).date()
@@ -91,3 +92,50 @@ def stale(tmp_path: Path) -> tuple[int, int]:
         """
         ((kev_rows, epss_days),) = connection.execute(query).fetchall()
     return kev_rows, epss_days
+
+
+def test_build_warns_about_normal_gaps_but_stops_on_a_broken_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One lake for all of it, because each dbt start takes seconds."""
+    noon = datetime(2026, 12, 1, 12, tzinfo=UTC)
+    day = timedelta(days=1)
+    save_cve_changes(
+        tmp_path, [(noon, cve_record(cve_id, 5.0)) for cve_id in ("CVE-1-1", "CVE-1-2")]
+    )
+    save_epss(tmp_path, noon, {"CVE-1-1": 0.2})  # and no file for the next day
+    listed = [
+        item("CVE-1-1", dateAdded="2026-12-02"),
+        item("CVE-1-2", dateAdded="2026-12-03"),  # judged by the missing EPSS file
+        item("CVE-1-3", dateAdded="2026-12-02"),  # has no CVE record
+    ]
+    save_kev(tmp_path, noon + 2 * day, listed)
+    build = ["--data-dir", str(tmp_path), "build"]
+    cli.main(["--data-dir", str(tmp_path), "load"])
+    capsys.readouterr()
+
+    cli.main(build)
+
+    printed = capsys.readouterr()
+    assert sorted(printed.err.splitlines()) == [
+        "dbt: warning: backtest_days_all_have_epss, rows: 1",
+        "dbt: warning: every_kev_entry_is_in_dim_cve, rows: 1",
+    ]
+    assert printed.out == "dbt: build passed\n"
+    extract = tmp_path / "extract"
+    before = {path.name: path.stat().st_mtime_ns for path in extract.iterdir()}
+    assert {"gold.backtest_event.parquet", "backtest_summary.json"} <= before.keys()
+
+    with duckdb.connect(str(tmp_path / "lake.duckdb")) as connection:
+        connection.execute("insert into gold.backtest_workload from gold.backtest_workload limit 1")
+    with pytest.raises(dbt.DbtError, match="FAIL 1 backtest_workload_key_is_unique"):
+        dbt.run(tmp_path / "lake.duckdb", "test", "--select", "backtest_workload")
+
+    with duckdb.connect(str(tmp_path / "lake.duckdb")) as connection:
+        connection.execute("load iceberg")
+        connection.execute("create table twice as from bronze.cve_change")
+        connection.execute("insert into twice from bronze.cve_change")
+        connection.execute("create or replace view bronze.cve_change as from twice")
+    with pytest.raises(dbt.DbtError, match="FAIL 2 cve_change_has_one_row_per_cve_and_time"):
+        cli.main(build)
+    assert {path.name: path.stat().st_mtime_ns for path in extract.iterdir()} == before
