@@ -8,6 +8,7 @@ from typing import Any
 
 import boto3
 import duckdb
+import pyarrow as pa
 import pytest
 from pyiceberg.table import Table
 
@@ -16,6 +17,7 @@ from tests.integration import test_aws_lake
 from tests.integration.test_backtest import build_lake
 from tests.lake import item, save_epss, save_kev
 from vulnlake import cli
+from vulnlake.compare import _comparable
 from vulnlake.lake.catalog import glue_catalog
 from vulnlake.lake.tables import EPSS_DAILY
 from vulnlake.remote_raw import RemoteRaw
@@ -237,14 +239,102 @@ def test_column_order_and_equivalent_types_do_not_matter(lakes: Path, compare: C
     assert code == 0, output
 
 
-def test_a_column_on_one_side_fails(lakes: Path, compare: Compare) -> None:
-    change(lakes, "alter table bronze.kev_snapshot add column extra integer")
+@pytest.mark.parametrize(
+    ("sql", "problem"),
+    [
+        ("add column extra integer", "columns only local: extra"),
+        ("drop column notes", "columns only AWS: notes"),
+    ],
+)
+def test_a_column_on_one_side_fails(lakes: Path, compare: Compare, sql: str, problem: str) -> None:
+    change(lakes, f"alter table bronze.kev_snapshot {sql}")
 
     code, output = compare()
 
     assert code == 1
-    assert "bronze.kev_snapshot: " in output
-    assert "columns only local: extra" in output
+    assert "bronze.kev_snapshot: 32 local, 32 AWS, 0 only local, 0 only AWS\n" in output
+    assert f"  {problem}\n" in output
+
+
+def test_a_type_that_could_hide_a_difference_fails(lakes: Path, compare: Compare) -> None:
+    """As doubles, 9007199254740993 and 9007199254740992 are equal."""
+    with glue_catalog(BUCKET, REGION) as catalog:
+        table = catalog.load_table("gold.backtest_workload")
+        row = table.scan().to_arrow().slice(0, 1).to_pylist()[0]
+        row["total_count"] = 9007199254740993
+        table.overwrite(pa.Table.from_pylist([row], schema=table.schema().as_arrow()))
+    change(
+        lakes,
+        f"""
+        create or replace table gold.backtest_workload as
+        select * replace (cast(9007199254740992 as double) as total_count)
+        from gold.backtest_workload
+        where rule_name = '{row["rule_name"]}' and as_of_date = '{row["as_of_date"]}'
+        """,
+    )
+
+    code, output = compare()
+
+    assert code == 1
+    assert "  column total_count: DOUBLE local, BIGINT AWS\n" in output
+
+
+@pytest.mark.parametrize(
+    ("local_type", "aws_type", "comparable"),
+    [
+        ("VARCHAR", "VARCHAR", True),
+        ("INTEGER", "BIGINT", True),
+        ("DOUBLE", "FLOAT", True),
+        ("TIMESTAMP", "TIMESTAMP WITH TIME ZONE", True),
+        ("INTEGER[]", "BIGINT[]", True),
+        ("BIGINT", "DOUBLE", False),
+        ("INTEGER", "FLOAT", False),
+        ("DECIMAL(20,20)", "DOUBLE", False),
+        ("DATE", "TIMESTAMP", False),
+        ("BIGINT", "VARCHAR", False),
+        ("BIGINT[]", "DOUBLE[]", False),
+        ("VARCHAR[]", "VARCHAR", False),
+    ],
+)
+def test_types_are_comparable_only_if_no_value_changes(
+    local_type: str, aws_type: str, comparable: bool
+) -> None:
+    assert _comparable(local_type, aws_type) is comparable
+    assert _comparable(aws_type, local_type) is comparable
+
+
+def test_columns_are_compared_even_if_epss_is_empty_on_both_sides(
+    lakes: Path, compare: Compare
+) -> None:
+    change(lakes, "delete from bronze.epss_daily")
+    change(lakes, "alter table bronze.epss_daily add column extra integer")
+    with glue_catalog(BUCKET, REGION) as catalog:
+        catalog.load_table("bronze.epss_daily").delete()
+
+    code, output = compare()
+
+    assert code == 1
+    assert "bronze.epss_daily: 0 local, 0 AWS, 0 only local, 0 only AWS\n" in output
+    assert "  columns only local: extra\n" in output
+
+
+def add_to_glue(schema: str, name: str, kind: str) -> None:
+    table: Any = {"Name": name, "TableType": kind}
+    boto3.client("glue").create_table(DatabaseName=schema, TableInput=table)
+
+
+def test_a_table_on_aws_that_is_not_iceberg_fails(lakes: Path, compare: Compare) -> None:
+    change(lakes, "create table gold.hive_on_aws as select 1 as n")
+    add_to_glue("gold", "hive_on_aws", "EXTERNAL_TABLE")
+    add_to_glue("silver", "stray", "EXTERNAL_TABLE")
+    add_to_glue("silver", "dim_cve", "VIRTUAL_VIEW")
+
+    code, output = compare()
+
+    assert code == 1
+    assert "silver.stray: only on AWS\n" in output
+    assert "gold.hive_on_aws: not an Iceberg table on AWS\n" in output
+    assert "dim_cve" not in output
 
 
 def test_a_table_on_one_side_fails_by_name(lakes: Path, compare: Compare) -> None:
@@ -267,6 +357,19 @@ def test_a_missing_backtest_table_fails_without_a_crash(lakes: Path, compare: Co
     assert code == 1
     assert "gold.backtest_event: only in the local lake\n" in output
     assert "backtest: not compared" in output
+    assert "backtest_event does not exist" in output
+
+
+def test_a_missing_backtest_column_is_named(lakes: Path, compare: Compare) -> None:
+    change(lakes, "alter table gold.backtest_event drop column outcome")
+
+    code, output = compare()
+
+    assert code == 1
+    (line,) = [line for line in output.splitlines() if line.startswith("backtest: ")]
+    assert "not compared" in line
+    assert "local" in line
+    assert '"outcome"' in line
 
 
 def test_two_empty_lakes_do_not_pass(

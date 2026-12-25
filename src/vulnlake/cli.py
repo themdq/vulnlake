@@ -313,16 +313,16 @@ def _compare(args: argparse.Namespace) -> None:
         for result in compare.compare_tables(connection, catalog):
             print(compare.render_table(result), flush=True)
             same = same and result.same
-        summaries = compare.summaries(connection, dbt.load_rules(), _yesterday())
-    if summaries:
-        local, remote = summaries
-        print(compare.render_summary("local", local))
-        print(compare.render_summary("AWS", remote))
-        print(local["caveat"])
-        same = same and local == remote
-    else:
-        print("backtest: not compared, because a table is missing")
-        same = False
+        try:
+            local, remote = compare.summaries(connection, dbt.load_rules(), _yesterday())
+        except compare.BacktestError as error:
+            print(f"backtest: not compared: {error}")
+            same = False
+        else:
+            print(compare.render_summary("local", local))
+            print(compare.render_summary("AWS", remote))
+            print(local["caveat"])
+            same = same and local == remote
     if not same:
         sys.exit("compare: the lakes differ")
     print("compare: the lakes are the same")
