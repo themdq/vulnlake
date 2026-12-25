@@ -8,6 +8,7 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
+from shutil import copyfile
 from typing import Any
 
 import duckdb
@@ -135,7 +136,8 @@ def build_lake(folder: Path, cutoff: datetime = FOREVER) -> Path:
         for definition, rows in bronze(cutoff):
             connection.register("rows", rows)
             connection.execute(f"create table {definition.name} as select * from rows")
-    dbt.run(folder / "lake.duckdb", "run", *MODELS, artifacts=folder)
+    # A data test compares KEV with dim_cve, which the backtest itself does not read.
+    dbt.run(folder / "lake.duckdb", "build", *MODELS, "dim_cve", artifacts=folder)
     return folder / "lake.duckdb"
 
 
@@ -278,6 +280,23 @@ def test_a_late_commit_counts_in_its_period_once_the_run_has_passed_it(
         exploratory, _ = summary(connection, rules, date(2026, 7, last))["periods"]
     (signal,) = [result for result in exploratory["results"] if result["rule"] == "signal"]
     assert signal["caught"] + signal["missed"] == judged
+
+
+def test_report_refuses_a_listing_on_a_day_without_a_workload(lake: Path, tmp_path: Path) -> None:
+    copyfile(lake, tmp_path / "lake.duckdb")
+    with duckdb.connect(str(tmp_path / "lake.duckdb")) as connection:
+        connection.execute("delete from gold.backtest_workload where as_of_date = '2026-07-02'")
+
+    with pytest.raises(LookupError, match="2026-07-02"):
+        write_report(
+            tmp_path / "lake.duckdb",
+            tmp_path / "raw",
+            tmp_path / "out",
+            rules=dbt.load_rules(),
+            last=date(2026, 7, 5),
+        )
+
+    assert not (tmp_path / "out").exists()
 
 
 def test_as_of_command_answers_for_one_cve_and_date(

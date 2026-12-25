@@ -11,6 +11,8 @@ import duckdb
 from vulnlake.manifest import current_entries
 
 _Z = 1.959964  # 95%
+_COUNTED = "as_of_date between $first and $last and kev_known_at < $known_before"
+"""The listings of a period that were public by the end of the run."""
 
 
 @dataclass(frozen=True)
@@ -58,10 +60,8 @@ def read_results(
     `known_through` is the last day of the whole run. CISA can date a listing before the day it
     is committed, and the KEV commit that pins the run does not have a later one.
     """
-    # With its own time zone, so that the connection's does not matter.
-    known_before = datetime.combine(known_through + timedelta(days=1), time.min, UTC)
     rows = connection.execute(
-        """
+        f"""
         with events as (
             select
                 rule_name,
@@ -69,7 +69,7 @@ def read_results(
                 count(*) filter (where outcome = 'missed') as missed,
                 count(*) filter (where outcome = 'not_published') as unpublished
             from gold.backtest_event
-            where as_of_date between $first and $last and kev_known_at < $known_before
+            where {_COUNTED}
             group by rule_name
         ),
         workload as (
@@ -85,9 +85,30 @@ def read_results(
         from events join workload using (rule_name)
         order by caught desc, rule_name
         """,
-        {"first": first, "last": last, "known_before": known_before},
+        _window(first, last, known_through),
     ).fetchall()
     return [Result(*row) for row in rows]
+
+
+def _window(first: date, last: date, known_through: date) -> dict[str, date]:
+    # With its own time zone, so that the connection's does not matter.
+    known_before = datetime.combine(known_through + timedelta(days=1), time.min, UTC)
+    return {"first": first, "last": last, "known_before": known_before}
+
+
+def _days_without_scores(
+    connection: duckdb.DuckDBPyConnection, first: date, last: date, *, known_through: date
+) -> list[date]:
+    """Days of counted listings that have no EPSS file for the day before, so no workload."""
+    rows = connection.execute(
+        f"""
+        select distinct as_of_date from gold.backtest_event
+        where {_COUNTED} and as_of_date not in (select as_of_date from gold.backtest_workload)
+        order by 1
+        """,
+        _window(first, last, known_through),
+    ).fetchall()
+    return [day for (day,) in rows]
 
 
 def render(rules: str, periods: dict[str, list[Result]], *, first: date, last: date) -> str:
@@ -186,13 +207,25 @@ def write_report(
 ) -> Path:
     """Write the result, and the exact inputs behind it so that anyone can compare theirs.
 
-    `last` should be a day that is over, so that two runs on the same day agree.
+    `last` should be a day that is over, so that two runs on the same day agree. Listings judged
+    without EPSS scores would make the rate wrong, so nothing is written if there are any.
     """
     first: date = rules["backtest"]["first_listing_day"]
+    windows = periods_of(rules, last)
     with duckdb.connect(str(database), read_only=True) as connection:
+        gaps = [
+            str(day)
+            for _, start, end in windows
+            for day in _days_without_scores(connection, start, end, known_through=last)
+        ]
+        if gaps:
+            raise LookupError(
+                f"backtest: not written. There are KEV listings but no EPSS scores for "
+                f"{', '.join(gaps)}"
+            )
         periods = {
             name: read_results(connection, start, end, known_through=last)
-            for name, start, end in periods_of(rules, last)
+            for name, start, end in windows
         }
     folder.mkdir(parents=True, exist_ok=True)
     report = folder / f"{rules['version']}.md"
