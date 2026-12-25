@@ -61,7 +61,7 @@ Decisions worth a look:
 - **KEV changes silently.** Its git history shows 119 ransomware flags changed after listing and 6 entries removed. [ADR 6](docs/adr/0006-kev-history-as-scd2.md)
 - **Missing data is not good news.** A CVE without an SSVC assessment is marked as such. Deadlines that rest on an assumption say so. [ADR 8](docs/adr/0008-bod-26-04-deadlines.md)
 
-All decisions are in [docs/adr](docs/adr), and the plan is in [docs/PLAN.md](docs/PLAN.md).
+All decisions are in [docs/adr](docs/adr), and the plan is in [docs/PLAN.md](docs/PLAN.md). To set up the AWS side in your own account, follow [infra/README.md](infra/README.md).
 
 ## Status
 

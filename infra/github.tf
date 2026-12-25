@@ -1,11 +1,18 @@
 # GitHub Actions gets short-lived credentials. There is no access key anywhere.
 locals {
   github_enabled = var.github_subject == null ? 0 : 1
-  glue           = "arn:aws:glue:${var.region}:${var.account_id}"
+  # An account that already has GitHub's provider keeps it, outside this state.
+  create_oidc_provider = var.github_subject != null && var.github_oidc_provider_arn == null
+  oidc_provider_arn = (
+    var.github_oidc_provider_arn != null
+    ? var.github_oidc_provider_arn
+    : one(aws_iam_openid_connect_provider.github[*].arn)
+  )
+  glue = "arn:aws:glue:${var.region}:${var.account_id}"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
-  count          = local.github_enabled
+  count          = local.create_oidc_provider ? 1 : 0
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
 }
@@ -19,7 +26,7 @@ resource "aws_iam_role" "pipeline" {
     Statement = [{
       Effect    = "Allow"
       Action    = "sts:AssumeRoleWithWebIdentity"
-      Principal = { Federated = aws_iam_openid_connect_provider.github[0].arn }
+      Principal = { Federated = local.oidc_provider_arn }
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
