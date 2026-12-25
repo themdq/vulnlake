@@ -64,8 +64,8 @@ def test_an_unknown_lake_is_refused(tmp_path: Path) -> None:
         run_dag(tmp_path, settings={"VULNLAKE_LAKE": "AWS"})
 
 
-@pytest.mark.parametrize("failing", ["extract epss", "extract osv"])
-def test_a_failed_source_does_not_block_the_rest_but_fails_the_run(
+@pytest.mark.parametrize("failing", ["extract epss", "extract osv", "load"])
+def test_a_failed_source_or_load_does_not_block_the_rest_but_fails_the_run(
     tmp_path: Path, failing: str
 ) -> None:
     state, commands = run_dag(tmp_path, failing)
@@ -73,6 +73,6 @@ def test_a_failed_source_does_not_block_the_rest_but_fails_the_run(
     assert state == "failed"
 
 
-def test_nothing_is_built_on_a_failed_load(tmp_path: Path) -> None:
-    state, commands = run_dag(tmp_path, "load")
-    assert (state, commands[-1]) == ("failed", "load")
+def test_a_failed_build_fails_the_run(tmp_path: Path) -> None:
+    state, commands = run_dag(tmp_path, "build")
+    assert (state, commands[-1]) == ("failed", "build")
