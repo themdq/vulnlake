@@ -37,3 +37,17 @@ def test_reloading_and_refetching_a_day_never_duplicates_it(tmp_path: Path) -> N
         rows = table.scan().to_arrow().to_pylist()
         assert sorted((row["score_date"], row["epss"]) for row in rows) == [(may, 0.1), (june, 0.3)]
         assert [field.name for field in table.spec().fields] == ["score_date_month"]
+
+
+def test_a_long_backlog_is_written_a_few_days_at_a_time(tmp_path: Path) -> None:
+    """A day has over 300,000 rows, so a month at once needs more memory than a small server has."""
+    days = [date(2026, 6, 28) + timedelta(days=n) for n in range(12)]
+    for day in days:
+        save(tmp_path, day, 0.1)
+    with local_catalog(tmp_path) as catalog:
+        assert load_epss(catalog, tmp_path / "raw") == LoadResult(files=12, rows=12)
+        snapshots = catalog.load_table("bronze.epss_daily").snapshots()
+
+    added = [int(s.summary["added-records"] or 0) for s in snapshots if s.summary]
+    assert sum(added) == 12
+    assert max(added) <= 5

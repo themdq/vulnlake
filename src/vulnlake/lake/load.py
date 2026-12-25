@@ -73,7 +73,8 @@ _EPSS = _Source(
     parse=epss.parse,
     key_column="score_date",
     key=lambda entry: entry.source_date,
-    batch=lambda entry: f"{entry.source_date:%Y-%m}",
+    # Five days are 2 million rows. A whole month would need about 5 GB of memory.
+    batch=lambda entry: f"{entry.source_date:%Y-%m} {(entry.source_date.day - 1) // 5}",
 )
 
 
