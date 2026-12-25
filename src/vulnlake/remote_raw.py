@@ -1,14 +1,18 @@
 """The raw files in S3, under the same relative paths. An object is never replaced.
 
 A raw file is uploaded before its manifest sidecar, so a sidecar in S3 means that both
-are there. Several processes on one machine may pull and push at the same time.
+are there. The sidecars of one source are uploaded and downloaded oldest first, because an
+extractor continues from the newest one it sees: a gap before it would never be filled.
+Several processes on one machine may pull and push at the same time.
 """
 
 import hashlib
 import os
 import time
 import uuid
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,35 +44,81 @@ class RemoteRaw:
         """Download every manifest sidecar that is not on disk. Returns how many."""
         missing = [path for path in self._sidecars() if not (raw_root / path).exists()]
         with ThreadPoolExecutor(_WORKERS) as pool:
-            list(pool.map(lambda path: self._download(raw_root, path), missing))
+            contents = list(pool.map(self._read, missing))
+        sidecars = [
+            (ManifestEntry.from_json(content.decode()), path, content)
+            for path, content in zip(missing, contents, strict=True)
+        ]
+        for _, path, content in sorted(sidecars, key=lambda sidecar: _age(sidecar[0])):
+            _write(raw_root / path, [content])
+        return len(missing)
+
+    def pull(self, raw_root: Path) -> int:
+        """Download every sidecar and raw file that is not on disk. Returns how many raw files."""
+        self.pull_manifests(raw_root)
+        missing = [
+            entry
+            for sidecar in raw_root.rglob(f"*{MANIFEST_SUFFIX}")
+            if not _raw_file(sidecar).exists()
+            for entry in [ManifestEntry.from_json(sidecar.read_text(encoding="utf-8"))]
+        ]
+        with ThreadPoolExecutor(_WORKERS) as pool:
+            list(pool.map(lambda entry: self.fetch(raw_root, entry), missing))
         return len(missing)
 
     def push(self, raw_root: Path) -> int:
-        """Upload every raw file whose sidecar is not in S3 yet. Returns how many."""
-        remote = self._sidecars()
-        pending = []
-        for sidecar in sorted(raw_root.rglob(f"*{MANIFEST_SUFFIX}")):
-            raw = sidecar.with_name(sidecar.name.removesuffix(MANIFEST_SUFFIX))
-            # A pulled sidecar has no raw file next to it, and is in S3 already.
-            if sidecar.relative_to(raw_root).as_posix() not in remote and raw.exists():
-                pending.append((raw, sidecar))
+        """Upload every raw file whose sidecar is not in S3 yet. Returns how many.
 
-        def upload(files: tuple[Path, Path]) -> bool:
-            raw, sidecar = files
+        A source stops at its first failure, and the other sources finish.
+        """
+        # Listed before S3, so that a sidecar that another process pulls now is not in between.
+        local = list(raw_root.rglob(f"*{MANIFEST_SUFFIX}"))
+        remote = self._sidecars()
+        pending: dict[str, list[tuple[ManifestEntry, Path]]] = {}
+        for sidecar in local:
+            if sidecar.relative_to(raw_root).as_posix() not in remote:
+                entry = ManifestEntry.from_json(sidecar.read_text(encoding="utf-8"))
+                pending.setdefault(entry.source, []).append((entry, sidecar))
+
+        def upload_raw(entry: ManifestEntry, sidecar: Path) -> None:
+            raw = _raw_file(sidecar)
             # Checked first: what is in S3 can never be replaced.
-            entry = ManifestEntry.from_json(sidecar.read_text(encoding="utf-8"))
             if _sha256(raw) != entry.sha256:
                 raise ValueError(f"{entry.path} does not match its recorded hash")
             self._upload(raw_root, raw)
-            return self._upload(raw_root, sidecar)  # last: it marks the file as pushed
 
+        uploaded = 0
+        failures: list[Exception] = []
         with ThreadPoolExecutor(_WORKERS) as pool:
-            return sum(pool.map(upload, pending))
+            sources = [
+                [
+                    (pool.submit(upload_raw, entry, sidecar), sidecar)
+                    for entry, sidecar in sorted(files, key=lambda file: _age(file[0]))
+                ]
+                for _, files in sorted(pending.items())
+            ]
+            try:
+                for files in sources:
+                    try:
+                        for raw_uploaded, sidecar in files:
+                            raw_uploaded.result()
+                            uploaded += self._upload(raw_root, sidecar)
+                    except Exception as error:
+                        failures.append(error)
+            finally:
+                pool.shutdown(cancel_futures=True)
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise ExceptionGroup("several sources were not pushed", failures)
+        return uploaded
 
     def fetch(self, raw_root: Path, entry: ManifestEntry) -> None:
         """Download one raw file if it is missing here."""
-        if not (raw_root / entry.path).exists():
-            self._download(raw_root, entry.path)
+        target = raw_root / entry.path
+        if not target.exists():
+            body = self._client.get_object(Bucket=self._bucket, Key=_PREFIX + entry.path)["Body"]
+            _write(target, body.iter_chunks(_CHUNK), entry)
 
     def _sidecars(self) -> set[str]:
         """Paths of the manifest sidecars in S3, relative to the raw root."""
@@ -82,21 +132,8 @@ class RemoteRaw:
             if found["Key"].endswith(MANIFEST_SUFFIX)
         }
 
-    def _download(self, raw_root: Path, path: str) -> None:
-        """Write the whole file or nothing."""
-        target = raw_root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        partial = target.with_name(f".{target.name}.{uuid.uuid4().hex}.partial")
-        body = self._client.get_object(Bucket=self._bucket, Key=_PREFIX + path)["Body"]
-        try:
-            with partial.open("xb") as file:
-                for chunk in body.iter_chunks(_CHUNK):
-                    file.write(chunk)
-                file.flush()
-                os.fsync(file.fileno())
-            partial.replace(target)
-        finally:
-            partial.unlink(missing_ok=True)
+    def _read(self, path: str) -> bytes:
+        return self._client.get_object(Bucket=self._bucket, Key=_PREFIX + path)["Body"].read()
 
     def _upload(self, raw_root: Path, path: Path) -> bool:
         """True if uploaded, False if S3 already has the same content."""
@@ -127,6 +164,34 @@ class RemoteRaw:
         if digest.hexdigest() != _sha256(path):
             raise RemoteConflictError(f"s3://{self._bucket}/{key} has different content")
         return False
+
+
+def _age(entry: ManifestEntry) -> tuple[datetime, str, str]:
+    """Sorts the entries of a source oldest first."""
+    return entry.known_at, entry.run_id, entry.path
+
+
+def _raw_file(sidecar: Path) -> Path:
+    return sidecar.with_name(sidecar.name.removesuffix(MANIFEST_SUFFIX))
+
+
+def _write(target: Path, chunks: Iterable[bytes], entry: ManifestEntry | None = None) -> None:
+    """Write the whole file or nothing. With an entry, the content must match its hash."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f".{target.name}.{uuid.uuid4().hex}.partial")
+    digest = hashlib.sha256()
+    try:
+        with partial.open("xb") as file:
+            for chunk in chunks:
+                file.write(chunk)
+                digest.update(chunk)
+            file.flush()
+            os.fsync(file.fileno())
+        if entry and digest.hexdigest() != entry.sha256:
+            raise ValueError(f"{entry.path} does not match its recorded hash")
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _sha256(path: Path) -> str:
