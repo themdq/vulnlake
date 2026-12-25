@@ -4,8 +4,8 @@
 
 - **Reach:** the UI listens on the server's 127.0.0.1:8080 only. Nothing else is published.
 - **Memory:** every container has a limit. If the server runs out, these containers go before the others.
-- **Build:** DuckDB may use 1200 MB and puts the rest on disk, up to about 7 GB in the lake volume while it runs. On 2026-12-25 a build of the full lake then took about 2 GB of the scheduler's 2.5 GB, Airflow included. Without this limit it was killed. To change it, add `VULNLAKE_DUCKDB_MEMORY=...` to `airflow/secrets/airflow.env`.
-- **Failures:** a source that cannot be fetched does not hold back the others. If one cannot be loaded, nothing is built, so the results keep their last date.
+- **Build:** DuckDB may use 1200 MB and puts the rest on disk, up to about 7 GB in the lake volume while it runs. On 2026-12-25 a build of the full lake took about 2 GB in a 2.5 GB limit, with 500 MB of that set aside for Airflow. Without this limit it was killed. To change it, add `VULNLAKE_DUCKDB_MEMORY=...` to `airflow/secrets/airflow.env`.
+- **Failures:** a source that cannot be fetched does not hold back the others. If one cannot be loaded, nothing is built, so the results keep their last date. Fix the load before you run `build` by hand.
 - **Schedule:** 15:30 UTC every day. The first run starts at once and builds the lake from the public sources.
 
 ## Set up or update
