@@ -11,7 +11,7 @@ vulnlake:
         TimeZone: UTC  # as Athena does, so casts to date agree
         # By default DuckDB takes 80% of the machine or container, which leaves too little for
         # dbt itself on a small one. What does not fit goes to disk, next to the database.
-        memory_limit: "{{ env_var('VULNLAKE_DUCKDB_MEMORY', '1500MB') }}"
+        memory_limit: "{{ env_var('VULNLAKE_DUCKDB_MEMORY', '') or '1500MB' }}"
     # `vulnlake --lake aws`. VULNLAKE_SCHEMA_PREFIX is for tests: it keeps their databases
     # and files apart from the real ones.
     aws:
