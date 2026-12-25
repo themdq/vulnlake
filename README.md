@@ -28,7 +28,7 @@ Apache Superset 6.0.0's lockfile stands in for a real inventory. It is an exampl
 
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/), git and about 5 GB of disk. No cloud account.
+You need [uv](https://docs.astral.sh/uv/), git and about 12 GB of disk, most of it only during a build. No cloud account.
 
 ```
 uv sync

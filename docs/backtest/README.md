@@ -31,6 +31,8 @@ These are explanations to test, not findings.
 
 - Every row has the time it became public. The rules see only what was public before midnight UTC on the day of listing.
 - A test deletes everything public after the cutoff and requires the same results.
+- A listing counts only once CISA's commit of it is public by the end of the last day, so the pinned inputs always contain it.
+- A report is refused if a listing's day has no EPSS file for the day before.
 - The numbers were recomputed from the raw files by a separate script that shared no code with the pipeline. All of them matched.
 
 ## Run it yourself

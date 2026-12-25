@@ -93,7 +93,7 @@ def test_aws_profile(prefix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     }
 
 
-@pytest.mark.parametrize(("setting", "limit"), [(None, "1.3 GiB"), ("300MB", "286.1 MiB")])
+@pytest.mark.parametrize(("setting", "limit"), [(None, "1.1 GiB"), ("300MB", "286.1 MiB")])
 def test_duckdb_has_a_memory_limit(
     setting: str | None, limit: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
