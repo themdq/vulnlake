@@ -46,13 +46,21 @@ func main() {
 	folder := flag.String("extract", "data/extract", "folder that `vulnlake daily` writes")
 	flag.Parse()
 
-	handler, closeDB, err := newHandler(*folder)
-	if err != nil {
+	// The error is fatal only here, after run has closed the database.
+	if err := run(*address, *folder); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// run serves until the process is told to stop, or cannot listen.
+func run(address, folder string) error {
+	handler, closeDB, err := newHandler(folder)
+	if err != nil {
+		return err
 	}
 	defer closeDB()
 	server := &http.Server{
-		Addr:              *address,
+		Addr:              address,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       5 * time.Second,
@@ -72,12 +80,14 @@ func main() {
 			log.Print(err)
 		}
 	}()
-	log.Printf("serving %s on http://%s", *folder, *address)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		log.Print(err)
-		stop()
-	}
+	log.Printf("serving %s on http://%s", folder, address)
+	err = server.ListenAndServe()
+	stop()
 	<-finished
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
 func newHandler(folder string) (http.Handler, func() error, error) {
@@ -160,9 +170,12 @@ func (a *api) cve(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	today := time.Now().UTC().Format(dateFormat)
 	if asOf == nil {
-		today := time.Now().UTC().Format(dateFormat)
 		asOf = &today
+	}
+	if *asOf > today {
+		return nil, problem{http.StatusBadRequest, "as_of must not be after today, " + today + " in UTC"}
 	}
 	query := `
 		with visible_cve as (

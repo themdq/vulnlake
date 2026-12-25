@@ -27,7 +27,7 @@ paths:
       summary: What was public about a CVE before a date
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, pattern: '^CVE-\d+-\d+$'}}
-        - {name: as_of, in: query, description: Today if left out, schema: {type: string, format: date}}
+        - {name: as_of, in: query, description: "Today if left out, and never later", schema: {type: string, format: date}}
       responses:
         "200":
           description: Null means not known on that day
@@ -36,6 +36,7 @@ paths:
               schema: {$ref: "#/components/schemas/Cve"}
         "400": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "500": {$ref: "#/components/responses/Error"}
   /v1/assets/{id}/worklist:
     get:
       summary: Every CVE matched to an asset, soonest deadline first
@@ -50,6 +51,7 @@ paths:
               schema: {$ref: "#/components/schemas/Worklist"}
         "400": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "500": {$ref: "#/components/responses/Error"}
   /v1/backtest:
     get:
       summary: The backtest, as computed by the pipeline

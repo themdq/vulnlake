@@ -105,6 +105,10 @@ def test_dashboard_never_shows_a_rate_without_interval_workload_and_caveat(app: 
     assert any("not first exploitation" in text.value for text in app.markdown)
 
 
+def test_dashboard_does_not_offer_a_future_day(app: AppTest) -> None:
+    assert app.date_input[0].max == app.date_input[0].value
+
+
 def test_dashboard_looks_up_a_cve_on_a_past_date(app: AppTest) -> None:
     app.text_input[0].set_value("CVE-1-6")
     app.date_input[0].set_value(date(2026, 7, 2)).run()

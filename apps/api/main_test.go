@@ -6,12 +6,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -182,6 +184,43 @@ func TestBadRequests(t *testing.T) {
 		if status != want || body["error"] == "" {
 			t.Errorf("%s: got %d %v, want %d", target, status, body, want)
 		}
+	}
+}
+
+func TestACveCannotBeAskedAboutTheFuture(t *testing.T) {
+	folder := fixture(t)
+	today := time.Now().UTC()
+	for _, test := range []struct {
+		day  time.Time
+		want int
+	}{
+		{today, 200},
+		{today.AddDate(0, 0, 1), 400},
+	} {
+		target := "/v1/cves/CVE-1-1?as_of=" + test.day.Format(dateFormat)
+		if status, body := get(t, folder, target); status != test.want {
+			t.Errorf("%s: got %d %v, want %d", target, status, body, test.want)
+		}
+	}
+}
+
+func TestWithoutAnExtractTheErrorIsNotShown(t *testing.T) {
+	for _, target := range []string{"/v1/cves/CVE-1-1", "/v1/assets/web/worklist", "/v1/backtest"} {
+		status, body := get(t, t.TempDir(), target)
+		if status != 500 || body["error"] != "internal error" {
+			t.Errorf("%s: got %d %v", target, status, body)
+		}
+	}
+}
+
+func TestAnAddressInUseIsAnError(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := run(listener.Addr().String(), t.TempDir()); err == nil {
+		t.Error("got no error")
 	}
 }
 

@@ -148,10 +148,10 @@ def interval_chart(frame: pd.DataFrame) -> alt.LayerChart:
     return chart
 
 
-def show_past(connection: duckdb.DuckDBPyConnection) -> None:
+def show_past(connection: duckdb.DuckDBPyConnection, today: date) -> None:
     left, right = st.columns(2)
     cve_id = left.text_input("CVE", "CVE-2023-20867").strip().upper()
-    day = right.date_input("Before 00:00 UTC on", datetime.now(UTC).date())
+    day = right.date_input("Before 00:00 UTC on", today, max_value=today)
     if not re.fullmatch(r"CVE-\d+-\d+", cve_id) or not isinstance(day, date):
         st.warning("Enter a CVE ID such as CVE-2023-20867, and a date.")
         return
@@ -206,7 +206,7 @@ def main() -> None:
         with test:
             show_backtest(connection, today)
         with past:
-            show_past(connection)
+            show_past(connection, today)
     st.caption(
         "Data: KEV and SSVC from CISA, CVE records from the CVE Program, EPSS from FIRST and "
         "Empirical Security, advisories from OSV.dev, deadlines table from CERT/CC."
