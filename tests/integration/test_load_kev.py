@@ -9,7 +9,7 @@ import pytest
 from pyiceberg.catalog import Catalog
 
 from vulnlake.lake.catalog import local_catalog
-from vulnlake.lake.load import LoadResult, load_kev
+from vulnlake.lake.load import KEV, LoadResult, load
 from vulnlake.manifest import Status
 from vulnlake.raw_store import RawStore
 
@@ -65,7 +65,7 @@ def test_each_commit_loads_as_its_own_snapshot(tmp_path: Path, catalog: Catalog)
     save(tmp_path, "a", ["CVE-1-1"])
     save(tmp_path, "b", ["CVE-1-1", "CVE-1-2"])
 
-    assert load_kev(catalog, tmp_path / "raw") == LoadResult(files=2, rows=3)
+    assert load(catalog, tmp_path / "raw", KEV) == LoadResult(files=2, rows=3)
     assert rows(catalog) == [
         ("a", "CVE-1-1", "run-1"),
         ("b", "CVE-1-1", "run-1"),
@@ -75,19 +75,19 @@ def test_each_commit_loads_as_its_own_snapshot(tmp_path: Path, catalog: Catalog)
 
 def test_loading_again_changes_nothing(tmp_path: Path, catalog: Catalog) -> None:
     save(tmp_path, "a", ["CVE-1-1"])
-    load_kev(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", KEV)
 
-    assert load_kev(catalog, tmp_path / "raw") == LoadResult(files=0, rows=0)
+    assert load(catalog, tmp_path / "raw", KEV) == LoadResult(files=0, rows=0)
     assert len(rows(catalog)) == 1
 
 
 def test_refetched_commit_replaces_only_its_own_rows(tmp_path: Path, catalog: Catalog) -> None:
     save(tmp_path, "a", ["CVE-1-1"])
     save(tmp_path, "b", ["CVE-1-1"])
-    load_kev(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", KEV)
     save(tmp_path, "a", ["CVE-1-9"], run_id="run-2", fetched_at=DAY_1 + timedelta(days=1))
 
-    load_kev(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", KEV)
 
     assert rows(catalog) == [("a", "CVE-1-9", "run-2"), ("b", "CVE-1-1", "run-1")]
 
@@ -96,10 +96,10 @@ def test_load_interrupted_before_the_manifest_does_not_duplicate_rows(
     tmp_path: Path, catalog: Catalog
 ) -> None:
     save(tmp_path, "a", ["CVE-1-1"])
-    load_kev(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", KEV)
     catalog.drop_table("ops.manifest")
 
-    load_kev(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", KEV)
 
     assert len(rows(catalog)) == 1
 
@@ -110,7 +110,7 @@ def test_manifest_table_records_every_file_including_quarantined(
     save(tmp_path, "a", ["CVE-1-1", "CVE-1-2"])
     save(tmp_path, "b", [], status="quarantined")
 
-    load_kev(catalog, tmp_path / "raw")
+    load(catalog, tmp_path / "raw", KEV)
 
     manifest = catalog.load_table("ops.manifest").scan().to_arrow().to_pylist()
     recorded = {(row["source_version"], row["status"], row["row_count"]) for row in manifest}
@@ -123,4 +123,4 @@ def test_raw_file_changed_after_saving_is_refused(tmp_path: Path, catalog: Catal
     next((tmp_path / "raw").rglob("a.json")).write_bytes(b'{"vulnerabilities": []}')
 
     with pytest.raises(ValueError, match="hash"):
-        load_kev(catalog, tmp_path / "raw")
+        load(catalog, tmp_path / "raw", KEV)

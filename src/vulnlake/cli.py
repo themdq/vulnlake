@@ -17,14 +17,7 @@ from vulnlake import backtest, compare, dbt, extract_parquet, http, source_check
 from vulnlake.extract import cve, epss, inventory, kev, osv
 from vulnlake.lake.catalog import glue_catalog, local_catalog
 from vulnlake.lake.duckdb_views import refresh_views
-from vulnlake.lake.load import (
-    MissingRawFileError,
-    load_cve,
-    load_epss,
-    load_inventory,
-    load_kev,
-    load_osv,
-)
+from vulnlake.lake.load import SOURCES, MissingRawFileError, load
 from vulnlake.manifest import ManifestEntry
 from vulnlake.parse.inventory import components, purl
 
@@ -66,8 +59,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "osv", help="the assets in config/assets.yml, and the advisories that match them"
     ).set_defaults(extractor=_extract_osv)
 
-    load = commands.add_parser("load", help="load new raw files into bronze")
-    load.set_defaults(run=_load)
+    load_new = commands.add_parser("load", help="load new raw files into bronze")
+    load_new.set_defaults(run=_load)
 
     pull = commands.add_parser(
         "pull", help="download the raw files that only the bucket has (needs --lake aws)"
@@ -114,6 +107,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     run_dbt.set_defaults(run=_dbt)
 
     args = parser.parse_args(argv)
+    args.raw_root = args.data_dir / "raw"
+    args.database = args.data_dir / "lake.duckdb"
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     if args.lake == "aws":
         _check_aws(args)
@@ -157,16 +152,16 @@ def _remote() -> RemoteRaw:
 
 def _pull(args: argparse.Namespace) -> None:
     if args.lake == "aws":
-        print(f"raw: pulled {_remote().pull_manifests(args.data_dir / 'raw')} manifests")
+        print(f"raw: pulled {_remote().pull_manifests(args.raw_root)} manifests")
 
 
 def _pull_all(args: argparse.Namespace) -> None:
-    print(f"raw: pulled {_remote().pull(args.data_dir / 'raw')} raw files")
+    print(f"raw: pulled {_remote().pull(args.raw_root)} raw files")
 
 
 def _push(args: argparse.Namespace) -> None:
     if args.lake == "aws":
-        print(f"raw: pushed {_remote().push(args.data_dir / 'raw')} files")
+        print(f"raw: pushed {_remote().push(args.raw_root)} files")
 
 
 def _extract(args: argparse.Namespace) -> None:
@@ -190,7 +185,7 @@ def _add_from(parser: argparse.ArgumentParser) -> None:
 def _extract_kev(args: argparse.Namespace) -> None:
     entries = kev.extract(
         url=kev.URL,
-        raw_root=args.data_dir / "raw",
+        raw_root=args.raw_root,
         cache=args.data_dir / "cache" / "kev-data.git",
         fetched_at=datetime.now(UTC),
     )
@@ -205,7 +200,7 @@ def _report(source: str, entries: Sequence[ManifestEntry]) -> None:
 def _extract_cve(args: argparse.Namespace) -> None:
     entries = cve.extract(
         url=cve.URL,
-        raw_root=args.data_dir / "raw",
+        raw_root=args.raw_root,
         cache=args.data_dir / "cache" / "cvelistV5.git",
         first=cve.FIRST_DAY,
         fetched_at=datetime.now(UTC),
@@ -216,7 +211,7 @@ def _extract_cve(args: argparse.Namespace) -> None:
 def _extract_epss(args: argparse.Namespace) -> None:
     now = datetime.now(UTC)
     result = epss.extract(
-        raw_root=args.data_dir / "raw",
+        raw_root=args.raw_root,
         first=max(args.first, epss.FIRST_DAY),
         last=now.date(),
         fetched_at=now,
@@ -231,16 +226,24 @@ def _extract_epss(args: argparse.Namespace) -> None:
 
 def _extract_osv(args: argparse.Namespace) -> None:
     now = datetime.now(UTC)
-    raw_root = args.data_dir / "raw"
-    _report("inventory", inventory.extract(inventory.CONFIG, raw_root, now))
-    purls = sorted(
-        {
-            purl(name, version)
-            for asset in inventory.read(inventory.CONFIG)
-            for name, version in components(asset["lockfile"])
-        }
-    )
-    _report("osv", osv.extract(purls, raw_root, now, get=http.get, post=http.post))
+    # Read first: a saved inventory that cannot be loaded would fail every later load.
+    purls = _inventory_purls()
+    _report("inventory", inventory.extract(inventory.CONFIG, args.raw_root, now))
+    _report("osv", osv.extract(purls, args.raw_root, now, get=http.get, post=http.post))
+
+
+def _inventory_purls() -> list[str]:
+    """Every package of every asset. Anything that bronze would refuse is an error."""
+    purls: set[str] = set()
+    for number, asset in enumerate(inventory.read(inventory.CONFIG), start=1):
+        if not isinstance(asset.get("id"), str):
+            raise ValueError(f"{inventory.CONFIG}, asset {number}: id must be text")
+        if not isinstance(asset.get("is_exposed"), bool):
+            raise ValueError(
+                f"{inventory.CONFIG}, asset {number}: is_exposed must be true or false"
+            )
+        purls.update(purl(name, version) for name, version in components(asset["lockfile"]))
+    return sorted(purls)
 
 
 def _daily(args: argparse.Namespace) -> None:
@@ -262,10 +265,15 @@ def _daily(args: argparse.Namespace) -> None:
     # A failed push stops here: nothing is loaded before its raw file is in S3.
     _push(args)
     # A failed source still fails the run, but not before the rest is usable.
-    _load_bronze(args)
+    failed += _load_bronze(args)
     _build(args)
-    if failed:
-        print(f"daily: failed sources: {', '.join(failed)}", file=sys.stderr)
+    _exit_if_failed("daily", failed)
+
+
+def _exit_if_failed(command: str, sources: Sequence[str]) -> None:
+    if sources:
+        names = ", ".join(dict.fromkeys(sources))  # one may have failed to extract and to load
+        print(f"{command}: failed sources: {names}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -275,10 +283,11 @@ def _yesterday() -> date:
 
 
 def _build(args: argparse.Namespace) -> None:
-    database = args.data_dir / "lake.duckdb"
-    dbt.run(database, "build", lake=args.lake)
+    dbt.run(args.database, "build", lake=args.lake)
     if args.lake == "local":
-        extract_parquet.write(database, args.data_dir / "extract", dbt.load_rules(), _yesterday())
+        extract_parquet.write(
+            args.database, args.data_dir / "extract", dbt.load_rules(), _yesterday()
+        )
     print("dbt: build passed")
 
 
@@ -290,7 +299,7 @@ def _cve_id(text: str) -> str:
 
 def _as_of(args: argparse.Namespace) -> None:
     output = dbt.run(
-        args.data_dir / "lake.duckdb",
+        args.database,
         *("--quiet", "show", "--select", "known_as_of", "--output", "json"),
         variables={"as_of": f"{args.date} 00:00:00", "cve_id": args.cve_id},
         lake=args.lake,
@@ -309,15 +318,15 @@ def _worklist(args: argparse.Namespace) -> None:
 
 
 def _dbt(args: argparse.Namespace) -> None:
-    print(dbt.run(args.data_dir / "lake.duckdb", *args.dbt_args, lake=args.lake))
+    print(dbt.run(args.database, *args.dbt_args, lake=args.lake))
 
 
 def _backtest(args: argparse.Namespace) -> None:
     if not args.no_fetch:
         _daily(args)
     report = backtest.write_report(
-        database=args.data_dir / "lake.duckdb",
-        raw_root=args.data_dir / "raw",
+        database=args.database,
+        raw_root=args.raw_root,
         folder=args.output,
         rules=dbt.load_rules(),
         last=_yesterday(),
@@ -331,11 +340,10 @@ def _compare(args: argparse.Namespace) -> None:
     bucket = os.environ.get("VULNLAKE_BUCKET")
     if not bucket:
         sys.exit("compare: set VULNLAKE_BUCKET to the name of the bucket")
-    database = args.data_dir / "lake.duckdb"
-    if not database.exists():
-        sys.exit(f"compare: no local lake at {database}")
+    if not args.database.exists():
+        sys.exit(f"compare: no local lake at {args.database}")
     same = True
-    with glue_catalog(bucket, _region()) as catalog, compare.workspace(database) as connection:
+    with glue_catalog(bucket, _region()) as catalog, compare.workspace(args.database) as connection:
         for result in compare.compare_tables(connection, catalog):
             print(compare.render_table(result), flush=True)
             same = same and result.same
@@ -367,29 +375,30 @@ def _load(args: argparse.Namespace) -> None:
     _pull(args)
     # A failed push stops here: nothing is loaded before its raw file is in S3.
     _push(args)
-    _load_bronze(args)
+    _exit_if_failed("load", _load_bronze(args))
 
 
-def _load_bronze(args: argparse.Namespace) -> None:
-    raw_root = args.data_dir / "raw"
+def _load_bronze(args: argparse.Namespace) -> list[str]:
+    """Load every source that can be loaded. Returns the names of the others."""
+    failed = []
     aws = args.lake == "aws"
-    fetch = partial(_remote().fetch, raw_root) if aws else None
+    fetch = partial(_remote().fetch, args.raw_root) if aws else None
     with (
         glue_catalog(os.environ["VULNLAKE_BUCKET"], _region())
         if aws
         else local_catalog(args.data_dir)
     ) as catalog:
-        for source, load in (
-            ("kev", load_kev),
-            ("cve", load_cve),
-            ("epss", load_epss),
-            ("inventory", load_inventory),
-            ("osv", load_osv),
-        ):
+        for source in SOURCES:
             try:
-                result = load(catalog, raw_root, fetch=fetch)
-            except MissingRawFileError as error:
-                sys.exit(f"{source}: {error}")
-            print(f"{source}: loaded {result.files} files, {result.rows} rows")
+                result = load(catalog, args.raw_root, source, fetch=fetch)
+            except MissingRawFileError as error:  # it says what to do, so no traceback
+                print(f"{source.name}: {error}", file=sys.stderr)
+                failed.append(source.name)
+            except Exception:
+                logging.exception("%s was not loaded", source.name)
+                failed.append(source.name)
+            else:
+                print(f"{source.name}: loaded {result.files} files, {result.rows} rows")
         if not aws:
-            refresh_views(catalog, args.data_dir / "lake.duckdb")
+            refresh_views(catalog, args.database)
+    return failed

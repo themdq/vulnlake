@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from vulnlake.lake.catalog import local_catalog
-from vulnlake.lake.load import LoadResult, load_epss
+from vulnlake.lake.load import EPSS, LoadResult, load
 from vulnlake.raw_store import RawStore
 
 
@@ -27,11 +27,11 @@ def test_reloading_and_refetching_a_day_never_duplicates_it(tmp_path: Path) -> N
     save(tmp_path, may, 0.1)
     save(tmp_path, june, 0.2)
     with local_catalog(tmp_path) as catalog:
-        assert load_epss(catalog, tmp_path / "raw") == LoadResult(files=2, rows=2)
-        assert load_epss(catalog, tmp_path / "raw") == LoadResult(files=0, rows=0)
+        assert load(catalog, tmp_path / "raw", EPSS) == LoadResult(files=2, rows=2)
+        assert load(catalog, tmp_path / "raw", EPSS) == LoadResult(files=0, rows=0)
 
         save(tmp_path, june, 0.3, run_id="run-2", hours=14)
-        load_epss(catalog, tmp_path / "raw")
+        load(catalog, tmp_path / "raw", EPSS)
 
         table = catalog.load_table("bronze.epss_daily")
         rows = table.scan().to_arrow().to_pylist()
@@ -45,7 +45,7 @@ def test_a_long_backlog_is_written_a_few_days_at_a_time(tmp_path: Path) -> None:
     for day in days:
         save(tmp_path, day, 0.1)
     with local_catalog(tmp_path) as catalog:
-        assert load_epss(catalog, tmp_path / "raw") == LoadResult(files=12, rows=12)
+        assert load(catalog, tmp_path / "raw", EPSS) == LoadResult(files=12, rows=12)
         snapshots = catalog.load_table("bronze.epss_daily").snapshots()
 
     added = [int(s.summary["added-records"] or 0) for s in snapshots if s.summary]
