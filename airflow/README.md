@@ -17,11 +17,17 @@ ssh SERVER 'cd ~/vulnlake && airflow/make_secrets.sh && docker compose -f airflo
 Not during a run: a restart of the scheduler ends the task that is running. `make_secrets.sh` keeps secrets that exist.
 
 ## Log in
+Inside the tailnet, once per server (it survives a restart):
+
 ```
-ssh -N -L 8080:127.0.0.1:8080 SERVER
+sudo tailscale serve --bg --http=8080 http://127.0.0.1:8080
 ```
 
-Then open http://localhost:8080 as `admin`. The password is on the server, in `~/vulnlake/airflow/secrets/ui-passwords.json`.
+Then open `http://SERVER.TAILNET.ts.net:8080`, by name and not by IP address. Plain HTTP is fine here, because Tailscale encrypts the traffic. Undo it with `sudo tailscale serve --http=8080 off`.
+
+Without Tailscale, use a tunnel, `ssh -N -L 8080:127.0.0.1:8080 SERVER`, and open http://localhost:8080.
+
+Log in as `admin`. The password is on the server, in `~/vulnlake/airflow/secrets/ui-passwords.json`.
 
 ## Stop
 `docker compose -f airflow/compose.yml down` keeps the lake and the run history. With `-v` it deletes both.
