@@ -1,6 +1,6 @@
 # AWS setup
 
-Builds the AWS side of the project in an account: one S3 bucket, four Glue databases, an Athena workgroup, a budget alert and, once there is a GitHub repository, a role for GitHub Actions. A new account needs only a new variables file and the commands below. No tracked file changes.
+Builds the AWS side of the project in an account: one S3 bucket, four Glue databases, an Athena workgroup, a budget alert and, once there is a GitHub repository, a role for GitHub Actions. It can also build a server that runs Airflow, which is off by default. A new account needs only a new variables file and the commands below. No tracked file changes.
 
 Run every command from the repository root, in one zsh or bash shell, in this order. A new shell loses `tf`, `creds`, `ACCOUNT`, `PROFILE`, `AWS_REGION` and `VULNLAKE_BUCKET`, so repeat step 1 first, and the `export` lines of the step you are in.
 
@@ -31,7 +31,7 @@ Temporary credentials from `aws login` last about 15 minutes. `creds <profile> <
 
 ```
 creds() {
-  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
   local exported found
   exported=$(aws configure export-credentials --profile "$1" --format env) &&
     eval "$exported" &&
@@ -39,7 +39,7 @@ creds() {
     found=$(aws sts get-caller-identity --query Account --output text) &&
     [ "$found" = "$2" ] &&
     return 0
-  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
   echo "creds: no credentials for account $2 from profile $1 (got: ${found:-none})" >&2
   return 1
 }
@@ -67,11 +67,13 @@ Do this once, before anything else, if an account was applied in the `default` w
 ```
 mkdir -p infra/accounts &&
   cp -p infra/terraform.tfstate <backup_folder_outside_the_repository>/ &&
-  mv -n infra/terraform.tfvars infra/accounts/$ACCOUNT.tfvars &&
   tf init -lockfile=readonly &&
   tf workspace new -state=terraform.tfstate $ACCOUNT &&
+  mv -n infra/terraform.tfvars infra/accounts/$ACCOUNT.tfvars &&
   tf state list
 ```
+
+If it stops before the workspace exists, fix the cause and paste it again. If it stops later, run only the last two lines.
 
 `tf state list` must show every resource of that account. Then check that nothing would change. The old copy of the state is set aside only if the plan is empty:
 
@@ -128,7 +130,7 @@ creds $PROFILE $ACCOUNT &&
   tf plan -var-file=accounts/$ACCOUNT.tfvars -out=$ACCOUNT.tfplan
 ```
 
-Read the plan. In an empty account it only adds: 14 resources with `github_subject`, 13 with an existing OIDC provider, 11 without `github_subject`.
+Read the plan. In an empty account it only adds: 14 resources with `github_subject`, 13 with an existing OIDC provider, 11 without `github_subject`. The Airflow server adds 7 more.
 
 ## 5. Apply
 
@@ -143,12 +145,16 @@ creds $PROFILE $ACCOUNT &&
 
 Raw files cannot all be fetched again, so they come from the local `data/` folder and from the old bucket. Hosted runs write files that only the old bucket has.
 
-First stop everything that writes to the old bucket, and wait for running jobs to finish: disable the scheduled GitHub workflow, if there is one (`gh workflow list`, then `gh workflow disable <name>`), and pause any Airflow DAG that runs with `--lake aws`.
+First stop everything that writes to the old bucket, and wait for running jobs to finish: disable the GitHub workflow (`gh workflow disable daily.yml`), and pause the DAG on the Airflow server, if there is one.
 
 Then, whenever the old bucket is reachable, merge it into `data/raw`, even if this machine already has one. The sync goes to a staging folder, and `rsync` only adds files that are missing, so nothing in `data/raw` is overwritten. If it is interrupted, run it again.
 
 ```
 export OLD_ACCOUNT=<old_account_id> OLD_PROFILE=<old_profile>
+aws login --profile $OLD_PROFILE
+```
+
+```
 creds $OLD_PROFILE $OLD_ACCOUNT &&
   aws s3 sync s3://vulnlake-$OLD_ACCOUNT/raw/ data/raw-old/ &&
   mkdir -p data/raw &&
@@ -199,7 +205,7 @@ Continue only when it prints `compare: the lakes are the same`.
 
 ## 10. Switch GitHub
 
-Needs `github_subject`. From here on, GitHub Actions writes to the new account. Nothing is set unless both values are those of the new account:
+Needs `github_subject`. From here on, GitHub Actions writes to the new account. Nothing is set unless the role and the bucket are those of the new account. The workflow uses `us-east-1` if `AWS_REGION` is not set.
 
 ```
 role=$(tf output -raw pipeline_role_arn) &&
@@ -208,10 +214,11 @@ role=$(tf output -raw pipeline_role_arn) &&
   [[ $bucket == vulnlake-$ACCOUNT ]] &&
   gh variable set AWS_ROLE_ARN --body "$role" &&
   gh variable set VULNLAKE_BUCKET --body "$bucket" &&
+  gh variable set AWS_REGION --body "$AWS_REGION" &&
   echo switched
 ```
 
-If it does not print `switched`, stop and check `tf workspace show` and `tf output`. After it does, enable the workflow that step 6 disabled: `gh workflow enable <name>`.
+If it does not print `switched`, stop and check `tf workspace show` and `tf output`. After it does, enable the workflow that step 6 disabled: `gh workflow enable daily.yml`. Leave it disabled if the Airflow server will do the daily run. Start a run with `gh workflow run daily.yml`: it has no schedule yet.
 
 ## 11. Retire the old account
 
@@ -221,6 +228,7 @@ The old account needs its own workspace and `infra/accounts/<old_account_id>.tfv
 
 ```
 export OLD_ACCOUNT=<old_account_id> OLD_PROFILE=<old_profile> OLD_REGION=<old_region>
+aws login --profile $OLD_PROFILE
 
 old_is_old() {
   [ -n "$OLD_ACCOUNT" ] && [ -n "$ACCOUNT" ] && [ "$OLD_ACCOUNT" != "$ACCOUNT" ] && return 0
@@ -293,7 +301,92 @@ old_is_old &&
   tf workspace delete $OLD_ACCOUNT
 ```
 
-`tf destroy` asks you to type `yes`. If the chain stops after the bucket was emptied, fix the cause and run it again without the `raw_check &&` line, which now finds nothing to compare. Leave out the `aws athena` lines too if the workgroup is already gone.
+`tf destroy` asks you to type `yes`. If the chain stops after the bucket was emptied, fix the cause and run it again without the `raw_check &&` line, which now finds nothing to compare. If the bucket itself is already gone, leave out `empty_old_bucket &&` too, and if the workgroup is already gone, the `aws athena` lines.
+
+## The Airflow server
+
+Optional. It runs the DAG in `airflow/` every day at 15:30 UTC, in place of the GitHub workflow.
+
+**Only one of the two may be in use.** The lake allows one writer at a time, and neither knows about the other. The same goes for `uv run vulnlake --lake aws` on your machine: do not write while either of them runs.
+
+It costs, in us-east-1 in December 2026:
+
+| Type | Per hour | Per 730-hour month |
+|---|---|---|
+| `t4g.medium` (4 GB, the default) | $0.0336 | about $25 |
+| `m7i-flex.large` (8 GB) | $0.09576 | about $70 |
+
+The disk and the public IPv4 address add about $6 a month. That is over the $5 budget, so expect its alert or raise `monthly_budget_usd`. An account on the Free plan may refuse `t4g.medium`. Then use `m7i-flex.large`.
+
+### From GitHub to Airflow
+
+Do steps 6 to 8 first: a first full load does not fit on the small server. The server starts its first run as soon as it is up, so stop the other writer before:
+
+```
+gh workflow disable daily.yml
+gh run list --workflow daily.yml --limit 5
+```
+
+Continue only when no run is queued or in progress. Then set these in `infra/accounts/$ACCOUNT.tfvars`. The commit must be pushed, because the server clones it from GitHub. `git rev-parse origin/main` prints it.
+
+```
+airflow_enabled = true
+airflow_commit  = "<full_commit_hash>"
+```
+
+Run steps 4 and 5. The first boot takes some minutes. To follow it, open a shell as shown below and run `cloud-init status --wait`.
+
+A new `airflow_commit` replaces the server, so do that only when no run is in progress. The run history and the logs on it are lost. The lake is not affected.
+
+### From Airflow to GitHub
+
+Pause the DAG in the UI and wait until no run is in progress. Then set `airflow_enabled = false` and run steps 4 and 5. The plan destroys the 7 resources of the server and nothing else. After the apply:
+
+```
+gh workflow enable daily.yml
+```
+
+### Reach it
+
+Nothing can connect to the server from outside. Access is through SSM Session Manager, which needs the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html). For a shell:
+
+```
+server=$(tf output -raw airflow_instance_id) &&
+  creds $PROFILE $ACCOUNT &&
+  aws ssm start-session --region $AWS_REGION --target $server
+```
+
+For the UI, keep this running and open http://localhost:8080:
+
+```
+server=$(tf output -raw airflow_instance_id) &&
+  creds $PROFILE $ACCOUNT &&
+  aws ssm start-session --region $AWS_REGION --target $server \
+    --document-name AWS-StartPortForwardingSession \
+    --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}'
+```
+
+The user is `admin`. The password was made on the server. Read it in the shell:
+
+```
+sudo cat /etc/vulnlake/ui-passwords.json
+```
+
+### Logs
+
+Task logs are in the UI. In the shell:
+
+```
+sudo less /var/log/cloud-init-output.log         # the first boot
+systemctl status 'airflow@*'                     # the scheduler, DAG processor and API server
+sudo journalctl -u airflow@scheduler --since today
+```
+
+If the first boot failed, for example because a download did, run it again. That is safe:
+
+```
+sudo bash /var/lib/cloud/instance/scripts/part-001
+```
 
 ## Tests
 

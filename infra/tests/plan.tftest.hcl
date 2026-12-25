@@ -13,6 +13,15 @@ mock_provider "aws" {
   mock_resource "aws_iam_openid_connect_provider" {
     defaults = { arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" }
   }
+  mock_data "aws_ec2_instance_type" {
+    defaults = { supported_architectures = ["arm64"] }
+  }
+  mock_data "aws_subnets" {
+    defaults = { ids = ["subnet-b", "subnet-a"] }
+  }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "ami-11111111111111111" }
+  }
 }
 
 # Tests run in the "default" workspace and cannot select another, so test_workspace stands in.
@@ -65,6 +74,18 @@ run "with_github" {
       ]) if contains(flatten([statement.Action]), "s3:DeleteObject")
     ])
     error_message = "The pipeline must not be able to delete raw files."
+  }
+  assert {
+    condition = !anytrue([
+      for action in flatten([
+        for statement in jsondecode(aws_iam_role_policy.pipeline[0].policy).Statement : statement.Action
+      ]) : strcontains(action, "*")
+    ])
+    error_message = "Every action is named."
+  }
+  assert {
+    condition     = strcontains(aws_iam_role_policy.pipeline[0].policy, "glue:BatchGetTable")
+    error_message = "Athena calls BatchGetTable as the caller."
   }
 }
 
@@ -180,4 +201,113 @@ run "oidc_provider_of_another_account_is_refused" {
     github_oidc_provider_arn = "arn:aws:iam::210987654321:oidc-provider/token.actions.githubusercontent.com"
   }
   expect_failures = [var.github_oidc_provider_arn]
+}
+
+run "airflow_is_off_by_default" {
+  command = plan
+  assert {
+    condition = (
+      length(aws_instance.airflow) + length(aws_security_group.airflow)
+      + length(aws_iam_role.airflow) + length(aws_iam_instance_profile.airflow) == 0
+    )
+    error_message = "The server costs money, so it exists only when asked for."
+  }
+  assert {
+    condition     = output.airflow_instance_id == null
+    error_message = "There is no server to name."
+  }
+}
+
+run "airflow_needs_a_commit" {
+  command = plan
+  variables {
+    airflow_enabled = true
+  }
+  expect_failures = [var.airflow_commit]
+}
+
+run "short_airflow_commit_is_refused" {
+  command = plan
+  variables {
+    airflow_enabled = true
+    airflow_commit  = "e6ba28a"
+  }
+  expect_failures = [var.airflow_commit]
+}
+
+run "airflow_server" {
+  command = plan
+  variables {
+    airflow_enabled = true
+    airflow_commit  = "0123456789abcdef0123456789abcdef01234567"
+    github_subject  = "repo:someone@1/vulnlake@2:ref:refs/heads/main"
+  }
+  assert {
+    condition     = length(aws_security_group.airflow[0].ingress) == 0
+    error_message = "Nothing may connect to the server."
+  }
+  assert {
+    condition = (
+      aws_instance.airflow[0].metadata_options[0].http_tokens == "required"
+      && aws_instance.airflow[0].metadata_options[0].http_put_response_hop_limit == 1
+    )
+    error_message = "IMDSv2 is required, and only from the server itself."
+  }
+  assert {
+    condition = (
+      aws_instance.airflow[0].root_block_device[0].encrypted
+      && aws_instance.airflow[0].root_block_device[0].volume_type == "gp3"
+      && aws_instance.airflow[0].root_block_device[0].volume_size == 30
+    )
+    error_message = "The disk is 30 GB of encrypted gp3."
+  }
+  assert {
+    condition     = aws_instance.airflow[0].instance_type == "t4g.medium"
+    error_message = "The default is t4g.medium."
+  }
+  assert {
+    condition     = strcontains(data.aws_ssm_parameter.ubuntu[0].name, "/24.04/stable/current/arm64/")
+    error_message = "An Arm instance type gets the Arm image."
+  }
+  assert {
+    condition     = aws_iam_role_policy.airflow[0].policy == aws_iam_role_policy.pipeline[0].policy
+    error_message = "Both roles have the same rights on the lake."
+  }
+  assert {
+    condition = (
+      aws_iam_role_policy_attachment.airflow_ssm[0].policy_arn
+      == "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+    )
+    error_message = "Session Manager needs its managed policy."
+  }
+  assert {
+    condition = alltrue([
+      for setting in [
+        "export COMMIT=0123456789abcdef0123456789abcdef01234567",
+        "export BUCKET=vulnlake-123456789012",
+        "export REGION=us-east-1",
+      ] : strcontains(aws_instance.airflow[0].user_data, setting)
+    ])
+    error_message = "The server runs this commit on this account's lake."
+  }
+  assert {
+    condition     = aws_instance.airflow[0].user_data_replace_on_change
+    error_message = "User data runs once, so a new commit needs a new server."
+  }
+  assert {
+    condition     = length(aws_instance.airflow[0].user_data) < 16384
+    error_message = "EC2 refuses more than 16 KB of user data."
+  }
+}
+
+run "airflow_without_github" {
+  command = plan
+  variables {
+    airflow_enabled = true
+    airflow_commit  = "0123456789abcdef0123456789abcdef01234567"
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.airflow) == 1 && length(aws_iam_role.pipeline) == 0
+    error_message = "The server does not depend on the GitHub role."
+  }
 }

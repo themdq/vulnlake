@@ -72,3 +72,29 @@ variable "github_oidc_provider_arn" {
     error_message = "Use the ARN of this account's provider for token.actions.githubusercontent.com."
   }
 }
+
+variable "airflow_enabled" {
+  description = "Creates the Airflow server, which costs money for every hour it exists."
+  type        = bool
+  default     = false
+}
+
+variable "airflow_instance_type" {
+  description = "An Arm or Intel type with at least 4 GB. The Free plan may only allow m7i-flex.large."
+  type        = string
+  default     = "t4g.medium"
+}
+
+variable "airflow_commit" {
+  description = "The pushed commit that the server runs. A new value replaces the server."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.airflow_commit == null || can(regex("^[0-9a-f]{40}$", var.airflow_commit))
+    error_message = "Use the full commit hash, 40 characters: git rev-parse HEAD."
+  }
+  validation {
+    condition     = !var.airflow_enabled || var.airflow_commit != null
+    error_message = "The Airflow server needs airflow_commit."
+  }
+}

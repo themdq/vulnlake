@@ -19,18 +19,22 @@ print("STATE", dag.test().state)
 """
 
 
-def run_dag(tmp_path: Path, failing: str = "none") -> tuple[str, list[str]]:
+def run_dag(
+    tmp_path: Path, failing: str = "none", settings: dict[str, str] | None = None
+) -> tuple[str, list[str]]:
     """The run's final state, and the commands that ran."""
     log = tmp_path / "commands.log"
     command = tmp_path / "vulnlake"
     command.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n[ "$*" != "{failing}" ]\n')
     command.chmod(0o755)
-    env = os.environ | {
+    inherited = {name: value for name, value in os.environ.items() if name != "VULNLAKE_LAKE"}
+    env = inherited | {
         "AIRFLOW_HOME": str(tmp_path),
         "AIRFLOW__CORE__LOAD_EXAMPLES": "false",
         "AIRFLOW__CORE__DAGS_FOLDER": str(DAGS),
         "VULNLAKE_COMMAND": str(command),
     }
+    env |= settings or {}
     airflow = str(Path(sys.executable).with_name("airflow"))
     subprocess.run([airflow, "db", "migrate"], env=env, check=True, capture_output=True)
     result = subprocess.run(
@@ -46,6 +50,18 @@ def test_every_step_runs_in_order(tmp_path: Path) -> None:
     assert state == "success"
     assert sorted(commands[:4]) == sorted(STEPS[:4])
     assert commands[4:] == ["load", "build"]
+
+
+def test_on_aws_every_command_gets_the_lake_option(tmp_path: Path) -> None:
+    state, commands = run_dag(tmp_path, settings={"VULNLAKE_LAKE": "aws"})
+    assert state == "success"
+    assert sorted(commands[:4]) == sorted(f"--lake aws {step}" for step in STEPS[:4])
+    assert commands[4:] == ["--lake aws load", "--lake aws build"]
+
+
+def test_an_unknown_lake_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(AssertionError, match="VULNLAKE_LAKE"):
+        run_dag(tmp_path, settings={"VULNLAKE_LAKE": "AWS"})
 
 
 @pytest.mark.parametrize("failing", ["extract epss", "extract osv"])

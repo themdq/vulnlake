@@ -1,0 +1,47 @@
+name: Daily
+
+# Extracts, loads and builds the lake on AWS. Started by hand only, for now.
+# It must never run while the Airflow server is on: see infra/README.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write # to sign in to AWS through OIDC, so there is no stored key
+  contents: read
+
+# The lake allows one writer at a time. A waiting run starts after the current one ends.
+concurrency:
+  group: lake
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Reads the Python version from .python-version.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+      - run: uv sync --locked
+      # Clones of the KEV and CVE List repositories, about 1.1 GB. Raw files are not cached:
+      # the run pulls their manifests from S3 and fetches only what it needs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/cache
+          key: sources-${{ github.run_id }}
+          restore-keys: sources-
+      # Last before the run, because the session lasts one hour at most.
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          role-duration-seconds: 3600
+      - run: uv run vulnlake --lake aws daily
+        timeout-minutes: 55
+        env:
+          VULNLAKE_BUCKET: ${{ vars.VULNLAKE_BUCKET }}

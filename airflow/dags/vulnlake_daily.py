@@ -16,12 +16,16 @@ from airflow.sdk import DAG
 PROJECT = Path(__file__).resolve().parents[2]
 # The project has its own environment, separate from Airflow's.
 COMMAND = os.environ.get("VULNLAKE_COMMAND", str(PROJECT / ".venv" / "bin" / "vulnlake"))
+LAKE = os.environ.get("VULNLAKE_LAKE", "local")
+if LAKE not in ("local", "aws"):  # a typo must not quietly run on the wrong lake
+    raise ValueError(f"VULNLAKE_LAKE must be local or aws, not {LAKE!r}")
+OPTIONS = "--lake aws " if LAKE == "aws" else ""
 
 
 def step(arguments: str, **options: object) -> BashOperator:
     return BashOperator(
         task_id=arguments.replace(" ", "_"),
-        bash_command=f"{shlex.quote(COMMAND)} {arguments}",
+        bash_command=f"{shlex.quote(COMMAND)} {OPTIONS}{arguments}",
         cwd=str(PROJECT),
         **options,
     )
@@ -33,7 +37,7 @@ with DAG(
     schedule="30 15 * * *",  # EPSS is published before this, and KEV on US working days
     start_date=datetime(2026, 12, 1, tzinfo=UTC),  # a run before this has no tasks, yet succeeds
     catchup=False,
-    max_active_runs=1,  # the local catalog and DuckDB file allow one writer
+    max_active_runs=1,  # either lake allows one writer at a time
     default_args={
         "retries": 2,
         "retry_delay": timedelta(minutes=10),

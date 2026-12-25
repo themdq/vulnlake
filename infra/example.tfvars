@@ -10,3 +10,8 @@ alert_email = "alerts@example.com"
 
 # Set only if the account already has GitHub's OIDC provider.
 # github_oidc_provider_arn = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
+
+# The Airflow server costs money for every hour it exists. See "The Airflow server" in README.md.
+# airflow_enabled       = true
+# airflow_commit        = "0000000000000000000000000000000000000000"
+# airflow_instance_type = "m7i-flex.large"
