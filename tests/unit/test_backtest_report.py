@@ -17,6 +17,15 @@ def test_wilson_interval_without_observations_is_everything() -> None:
     assert wilson_interval(0, 0) == (0.0, 1.0)
 
 
+def test_a_rate_needs_a_judged_listing() -> None:
+    result = Result("signal", caught=1, missed=3, unpublished=7, flagged=5, population=100)
+    assert (result.judged, result.rate) == (4, 0.25)
+    assert result.interval == wilson_interval(1, 4)
+
+    nothing = Result("signal", caught=0, missed=0, unpublished=7, flagged=5, population=100)
+    assert (nothing.judged, nothing.rate, nothing.interval) == (0, None, (0.0, 1.0))
+
+
 @pytest.fixture
 def text() -> str:
     result = Result(

@@ -2,7 +2,7 @@
 
 import math
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +11,8 @@ import duckdb
 from vulnlake.manifest import current_entries
 
 _Z = 1.959964  # 95%
+_COUNTED = "as_of_date between $first and $last and kev_known_at < $known_before"
+"""The listings of a period that were public by the end of the run."""
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,20 @@ class Result:
     population: int
     """Published CVEs not yet in KEV, on the median day."""
 
+    @property
+    def judged(self) -> int:
+        """Listings that a rule could have flagged."""
+        return self.caught + self.missed
+
+    @property
+    def rate(self) -> float | None:
+        return self.caught / self.judged if self.judged else None
+
+    @property
+    def interval(self) -> tuple[float, float]:
+        """95% interval of the rate."""
+        return wilson_interval(self.caught, self.judged)
+
 
 def wilson_interval(successes: int, trials: int) -> tuple[float, float]:
     """95% interval for a proportion. Holds up for small samples, unlike the usual formula."""
@@ -36,10 +52,16 @@ def wilson_interval(successes: int, trials: int) -> tuple[float, float]:
     return (centre - spread) / scale, (centre + spread) / scale
 
 
-def read_results(connection: duckdb.DuckDBPyConnection, first: date, last: date) -> list[Result]:
-    """Every rule's result for listings from `first` to `last`, best catch rate first."""
+def read_results(
+    connection: duckdb.DuckDBPyConnection, first: date, last: date, *, known_through: date
+) -> list[Result]:
+    """Every rule's result for listings from `first` to `last`, best catch rate first.
+
+    `known_through` is the last day of the whole run. CISA can date a listing before the day it
+    is committed, and the KEV commit that pins the run does not have a later one.
+    """
     rows = connection.execute(
-        """
+        f"""
         with events as (
             select
                 rule_name,
@@ -47,7 +69,7 @@ def read_results(connection: duckdb.DuckDBPyConnection, first: date, last: date)
                 count(*) filter (where outcome = 'missed') as missed,
                 count(*) filter (where outcome = 'not_published') as unpublished
             from gold.backtest_event
-            where as_of_date between $first and $last
+            where {_COUNTED}
             group by rule_name
         ),
         workload as (
@@ -63,9 +85,15 @@ def read_results(connection: duckdb.DuckDBPyConnection, first: date, last: date)
         from events join workload using (rule_name)
         order by caught desc, rule_name
         """,
-        {"first": first, "last": last},
+        _window(first, last, known_through),
     ).fetchall()
     return [Result(*row) for row in rows]
+
+
+def _window(first: date, last: date, known_through: date) -> dict[str, date]:
+    # With its own time zone, so that the connection's does not matter.
+    known_before = datetime.combine(known_through + timedelta(days=1), time.min, UTC)
+    return {"first": first, "last": last, "known_before": known_before}
 
 
 def render(rules: str, periods: dict[str, list[Result]], *, first: date, last: date) -> str:
@@ -113,14 +141,13 @@ def render(rules: str, periods: dict[str, list[Result]], *, first: date, last: d
 
 
 def _row(result: Result) -> str:
-    judged = result.caught + result.missed
-    low, high = wilson_interval(result.caught, judged)
-    rate = result.caught / judged if judged else 0.0
+    low, high = result.interval
+    rate = result.rate or 0.0
     share = result.flagged / result.population if result.population else 0.0
     lift = f"{rate / share:.1f}x" if share else "n/a"
     return (
-        f"| {result.rule} | {result.caught} of {judged} | {rate:.1%} | {low:.1%} to {high:.1%} "
-        f"| {result.flagged:,} | {share:.1%} | {lift} |"
+        f"| {result.rule} | {result.caught} of {result.judged} | {rate:.1%} "
+        f"| {low:.1%} to {high:.1%} | {result.flagged:,} | {share:.1%} | {lift} |"
     )
 
 
@@ -136,30 +163,54 @@ def periods_of(rules: dict[str, Any], last: date) -> list[tuple[str, date, date]
     ]
 
 
+def days_without_epss(
+    connection: duckdb.DuckDBPyConnection, rules: dict[str, Any], last: date
+) -> list[date]:
+    """Days of counted listings with no EPSS file for the day before, so with no workload.
+
+    Their listings are judged without scores, so rules that need EPSS can only miss them.
+    """
+    days = []
+    for _, start, end in periods_of(rules, last):
+        rows = connection.execute(
+            f"""
+            select distinct as_of_date from gold.backtest_event
+            where {_COUNTED} and as_of_date not in (select as_of_date from gold.backtest_workload)
+            order by 1
+            """,
+            _window(start, end, last),
+        ).fetchall()
+        days += [day for (day,) in rows]
+    return days
+
+
 def summary(
     connection: duckdb.DuckDBPyConnection, rules: dict[str, Any], last: date
 ) -> dict[str, Any]:
     """The same result as data, for readers that must not compute it again."""
     periods = []
     for name, start, end in periods_of(rules, last):
-        results = []
-        for result in read_results(connection, start, end):
-            judged = result.caught + result.missed
-            results.append(
-                {
-                    "rule": result.rule,
-                    "caught": result.caught,
-                    "missed": result.missed,
-                    "unpublished": result.unpublished,
-                    "rate": result.caught / judged if judged else None,
-                    "interval": wilson_interval(result.caught, judged),
-                    "flagged_per_day": result.flagged,
-                    "population": result.population,
-                }
-            )
+        results = [
+            {
+                "rule": result.rule,
+                "caught": result.caught,
+                "missed": result.missed,
+                "unpublished": result.unpublished,
+                "rate": result.rate,
+                "interval": result.interval,
+                "flagged_per_day": result.flagged,
+                "population": result.population,
+            }
+            for result in read_results(connection, start, end, known_through=last)
+        ]
         periods.append({"name": name, "first": str(start), "last": str(end), "results": results})
     caveat = "KEV listing is not first exploitation. Only the final period is a fair test."
-    return {"rules": rules["version"], "caveat": caveat, "periods": periods}
+    return {
+        "rules": rules["version"],
+        "caveat": caveat,
+        "days_without_epss": [str(day) for day in days_without_epss(connection, rules, last)],
+        "periods": periods,
+    }
 
 
 def write_report(
@@ -167,12 +218,19 @@ def write_report(
 ) -> Path:
     """Write the result, and the exact inputs behind it so that anyone can compare theirs.
 
-    `last` should be a day that is over, so that two runs on the same day agree.
+    `last` should be a day that is over, so that two runs on the same day agree. Listings judged
+    without EPSS scores would make the rate wrong, so nothing is written if there are any.
     """
     first: date = rules["backtest"]["first_listing_day"]
     with duckdb.connect(str(database), read_only=True) as connection:
+        if gaps := days_without_epss(connection, rules, last):
+            raise LookupError(
+                "backtest: not written. These days have KEV listings but no EPSS file for the day "
+                f"before: {', '.join(map(str, gaps))}. Run `vulnlake daily`. If FIRST never "
+                "publishes the file, a person must decide what to do with those listings"
+            )
         periods = {
-            name: read_results(connection, start, end)
+            name: read_results(connection, start, end, known_through=last)
             for name, start, end in periods_of(rules, last)
         }
     folder.mkdir(parents=True, exist_ok=True)

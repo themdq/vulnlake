@@ -22,15 +22,13 @@ RULE_NAMES = {
 
 
 def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> None:
-    days = connection.execute(
-        "select distinct asset_id, as_of_date from gold.asset_deadline order by 1, 2 desc"
-    ).fetchall()
+    days = {asset: found for asset, found in worklist.days(connection).items() if found}
     if not days:
         st.info("No matches yet. Run `uv run vulnlake daily`.")
         return
     left, right = st.columns(2)
-    asset = left.selectbox("Asset", sorted({asset for asset, _ in days}))
-    day = right.selectbox("As of 00:00 UTC on", [day for name, day in days if name == asset])
+    asset = left.selectbox("Asset", list(days))
+    day = right.selectbox("As of 00:00 UTC on", days[asset])
     work = worklist.read(connection, asset, tiers, as_of=day)
 
     cves = [cve for package in work.packages for cve in package.cves.values()]
@@ -42,17 +40,15 @@ def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> No
     upgrades = []
     details = []
     for package in work.packages:
-        fixes = [cve.upgrade_to for cve in package.cves.values()]
-        target = max((fix for fix in fixes if fix), default=None)
         upgrades.append(
             {
                 "Package": package.name,
                 "Now": package.version,
-                "Upgrade to": str(target) if target else "no fix yet",
+                "Upgrade to": str(package.upgrade_to or "no fix yet"),
                 "First due": package.due,
-                "CVEs": len(fixes),
-                "Without a fix": fixes.count(None),
-                "Top tier": min((cve.tier for cve in package.cves.values()), key=tiers.index),
+                "CVEs": len(package.cves),
+                "Without a fix": package.without_fix,
+                "Top tier": package.top_tier(tiers),
             }
         )
         details += [
@@ -67,9 +63,12 @@ def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> No
             }
             for cve_id, cve in package.cves.items()
         ]
-    st.dataframe(pd.DataFrame(upgrades), hide_index=True)
-    with st.expander("Every CVE"):
-        st.dataframe(pd.DataFrame(details), hide_index=True)
+    if work.packages:
+        st.dataframe(pd.DataFrame(upgrades), hide_index=True)
+        with st.expander("Every CVE"):
+            st.dataframe(pd.DataFrame(details), hide_index=True)
+    else:
+        st.info("Nothing to upgrade for a known CVE.")
     if work.without_cve:
         with st.expander(f"{len(work.without_cve)} advisories without a CVE"):
             st.dataframe(
@@ -82,31 +81,36 @@ def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> No
     )
 
 
-def show_backtest(connection: duckdb.DuckDBPyConnection) -> None:
+def show_backtest(connection: duckdb.DuckDBPyConnection, today: date) -> None:
     st.markdown(
         "How many CVEs that CISA added to KEV were already flagged the day before? "
         "**KEV listing is not first exploitation**, so this measures agreement with CISA's list, "
         "not detection of attacks."
     )
-    yesterday = datetime.now(UTC).date() - timedelta(days=1)
-    for name, first, last in backtest.periods_of(dbt.load_rules(), yesterday):
+    yesterday = today - timedelta(days=1)
+    rules = dbt.load_rules()
+    if gaps := backtest.days_without_epss(connection, rules, yesterday):
+        st.warning(
+            f"There is no EPSS file for the day before {', '.join(map(str, gaps))}. Listings on "
+            "those days are judged without EPSS scores, so the rates below can be too low."
+        )
+    for name, first, last in backtest.periods_of(rules, yesterday):
         st.subheader(name)
-        results = backtest.read_results(connection, first, last)
+        results = backtest.read_results(connection, first, last, known_through=yesterday)
         if not results:
             st.write("No listings yet.")
             continue
         rows = []
         for result in results:
-            judged = result.caught + result.missed
-            low, high = backtest.wilson_interval(result.caught, judged)
+            low, high = result.interval
             rows.append(
                 {
                     "Rule": RULE_NAMES.get(result.rule, result.rule),
-                    "Caught": f"{result.caught} of {judged}",
-                    "Rate": f"{result.caught / judged:.1%}" if judged else "n/a",
+                    "Caught": f"{result.caught} of {result.judged}",
+                    "Rate": "n/a" if result.rate is None else f"{result.rate:.1%}",
                     "95% interval": f"{low:.0%} to {high:.0%}",
                     "Flagged per day": result.flagged,
-                    "rate": result.caught / judged if judged else None,
+                    "rate": result.rate,
                     "low": low,
                     "high": high,
                 }
@@ -151,10 +155,10 @@ def interval_chart(frame: pd.DataFrame) -> alt.LayerChart:
     return chart
 
 
-def show_past(connection: duckdb.DuckDBPyConnection) -> None:
+def show_past(connection: duckdb.DuckDBPyConnection, today: date) -> None:
     left, right = st.columns(2)
     cve_id = left.text_input("CVE", "CVE-2023-20867").strip().upper()
-    day = right.date_input("Before 00:00 UTC on", datetime.now(UTC).date())
+    day = right.date_input("Before 00:00 UTC on", today, max_value=today)
     if not re.fullmatch(r"CVE-\d+-\d+", cve_id) or not isinstance(day, date):
         st.warning("Enter a CVE ID such as CVE-2023-20867, and a date.")
         return
@@ -202,13 +206,14 @@ def main() -> None:
         return
     tiers = [tier["name"] for tier in dbt.load_rules()["tiers"]]
     with extract_parquet.connect(EXTRACT) as connection:
+        today = datetime.now(UTC).date()
         work, test, past = st.tabs(["What to fix", "Backtest", "What was known"])
         with work:
             show_worklist(connection, tiers)
         with test:
-            show_backtest(connection)
+            show_backtest(connection, today)
         with past:
-            show_past(connection)
+            show_past(connection, today)
     st.caption(
         "Data: KEV and SSVC from CISA, CVE records from the CVE Program, EPSS from FIRST and "
         "Empirical Security, advisories from OSV.dev, deadlines table from CERT/CC."

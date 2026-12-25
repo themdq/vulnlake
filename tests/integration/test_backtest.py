@@ -8,6 +8,7 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
+from shutil import copyfile
 from typing import Any
 
 import duckdb
@@ -15,7 +16,7 @@ import pyarrow as pa
 import pytest
 
 from vulnlake import cli, dbt
-from vulnlake.backtest import write_report
+from vulnlake.backtest import read_results, summary, write_report
 from vulnlake.lake.tables import CVE_CHANGE, EPSS_DAILY, KEV_SNAPSHOT, TableDefinition
 from vulnlake.raw_store import RawStore
 
@@ -135,7 +136,8 @@ def build_lake(folder: Path, cutoff: datetime = FOREVER) -> Path:
         for definition, rows in bronze(cutoff):
             connection.register("rows", rows)
             connection.execute(f"create table {definition.name} as select * from rows")
-    dbt.run(folder / "lake.duckdb", "run", *MODELS, artifacts=folder)
+    # A data test compares KEV with dim_cve, which the backtest itself does not read.
+    dbt.run(folder / "lake.duckdb", "build", *MODELS, "dim_cve", artifacts=folder)
     return folder / "lake.duckdb"
 
 
@@ -241,7 +243,79 @@ def test_report_and_inputs_are_written_from_the_tables(lake: Path, tmp_path: Pat
     text = report.read_text(encoding="utf-8")
     assert "| signal | 4 of 9 | 44.4% |" in text
     assert "1 more were not published" in text
+    write_report(
+        lake, tmp_path / "raw", tmp_path / "out", rules=dbt.load_rules(), last=date(2026, 7, 2)
+    )
+    assert "| signal | 4 of 8 | 50.0% |" in report.read_text(encoding="utf-8")
     assert "kev,2026-07-01,kev-1" in (tmp_path / "out" / "v1-inputs.csv").read_text("utf-8")
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/New_York", "Asia/Tokyo"])
+@pytest.mark.parametrize(("known_through", "judged"), [(2, 8), (3, 9)])
+def test_a_listing_counts_only_once_its_commit_is_public(
+    lake: Path, zone: str, known_through: int, judged: int
+) -> None:
+    """CVE-1-9 is dated 07-02, but its commit came two hours after that day ended."""
+    listed = date(2026, 7, 2)
+    with duckdb.connect(str(lake), read_only=True) as connection:
+        connection.execute(f"set TimeZone = '{zone}'")
+        results = read_results(
+            connection, listed, listed, known_through=date(2026, 7, known_through)
+        )
+    assert {result.rule: result.judged for result in results} == {
+        rule: judged for rule in ("signal", "cvss_critical", "epss_only", "ssvc_only")
+    }
+
+
+@pytest.mark.parametrize(("last", "judged"), [(2, 8), (5, 9)])
+def test_a_late_commit_counts_in_its_period_once_the_run_has_passed_it(
+    lake: Path, last: int, judged: int
+) -> None:
+    rules = dbt.load_rules()
+    rules["backtest"] |= {
+        "exploratory_until": date(2026, 7, 2),
+        "final_from": date(2026, 7, 3),
+    }
+    with duckdb.connect(str(lake), read_only=True) as connection:
+        exploratory, _ = summary(connection, rules, date(2026, 7, last))["periods"]
+    (signal,) = [result for result in exploratory["results"] if result["rule"] == "signal"]
+    assert signal["caught"] + signal["missed"] == judged
+
+
+@pytest.fixture
+def lake_with_gap(lake: Path, tmp_path: Path) -> Path:
+    """Without the EPSS file that the listings of 07-02 are judged with."""
+    copyfile(lake, tmp_path / "lake.duckdb")
+    with duckdb.connect(str(tmp_path / "lake.duckdb")) as connection:
+        connection.execute("delete from gold.backtest_workload where as_of_date = '2026-07-02'")
+    return tmp_path / "lake.duckdb"
+
+
+def test_report_refuses_a_listing_on_a_day_without_epss(
+    lake_with_gap: Path, tmp_path: Path
+) -> None:
+    with pytest.raises(LookupError, match=r"2026-07-02.*person must decide"):
+        write_report(
+            lake_with_gap,
+            tmp_path / "raw",
+            tmp_path / "out",
+            rules=dbt.load_rules(),
+            last=date(2026, 7, 5),
+        )
+
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(("last", "days"), [(1, []), (5, ["2026-07-02"])])
+def test_summary_names_days_without_epss_but_still_counts_them(
+    lake_with_gap: Path, last: int, days: list[str]
+) -> None:
+    with duckdb.connect(str(lake_with_gap), read_only=True) as connection:
+        found = summary(connection, dbt.load_rules(), date(2026, 7, last))
+    assert found["days_without_epss"] == days
+    if days:
+        (signal,) = [r for r in found["periods"][0]["results"] if r["rule"] == "signal"]
+        assert (signal["caught"], signal["missed"]) == (4, 5)
 
 
 def test_as_of_command_answers_for_one_cve_and_date(

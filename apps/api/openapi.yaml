@@ -27,7 +27,7 @@ paths:
       summary: What was public about a CVE before a date
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, pattern: '^CVE-\d+-\d+$'}}
-        - {name: as_of, in: query, description: Today if left out, schema: {type: string, format: date}}
+        - {name: as_of, in: query, description: "Today if left out, and never later", schema: {type: string, format: date}}
       responses:
         "200":
           description: Null means not known on that day
@@ -36,20 +36,25 @@ paths:
               schema: {$ref: "#/components/schemas/Cve"}
         "400": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "500": {$ref: "#/components/responses/Error"}
   /v1/assets/{id}/worklist:
     get:
       summary: Every CVE matched to an asset, soonest deadline first
+      description: >
+        404 means an asset that is unknown or never had a match, or a day without data for it:
+        no EPSS scores, or before its first match.
       parameters:
         - {name: id, in: path, required: true, schema: {type: string}}
         - {name: as_of, in: query, description: The newest day if left out, schema: {type: string, format: date}}
       responses:
         "200":
-          description: One item per CVE
+          description: One item per CVE. Empty means that nothing is left to fix
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Worklist"}
         "400": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "500": {$ref: "#/components/responses/Error"}
   /v1/backtest:
     get:
       summary: The backtest, as computed by the pipeline
@@ -114,10 +119,14 @@ components:
     Backtest:
       type: object
       additionalProperties: false
-      required: [rules, caveat, periods]
+      required: [rules, caveat, days_without_epss, periods]
       properties:
         rules: {type: string}
         caveat: {type: string}
+        days_without_epss:
+          type: array
+          items: {type: string, format: date}
+          description: Days whose listings were judged without EPSS scores, so rates can be too low
         periods:
           type: array
           items:

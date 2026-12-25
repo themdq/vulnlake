@@ -111,9 +111,12 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
     with duckdb.connect(str(data / "lake.duckdb")) as connection:
         connection.execute(
             """
-            create table gold.backtest_event (rule_name text, outcome text, as_of_date date);
+            create table gold.backtest_event
+                (rule_name text, outcome text, as_of_date date, kev_known_at timestamptz);
             create table gold.backtest_workload
                 (rule_name text, as_of_date date, flagged_count bigint, total_count bigint);
+            insert into gold.backtest_workload
+                values ('signal', '2026-12-02', 1, 5), ('signal', '2026-12-03', 1, 5);
             """
         )
     rules = dbt.load_rules()
@@ -194,5 +197,5 @@ def test_no_leak_the_first_day_is_the_same_without_the_second(lake: Path, tmp_pa
 
 
 def test_unknown_asset_is_a_clear_error(lake: Path) -> None:
-    with pytest.raises(SystemExit, match="no deadlines for 'nope'"):
+    with pytest.raises(SystemExit, match=r"no worklist for 'nope'.*assets\.yml.*matched"):
         cli.main(["--data-dir", str(lake.parent), "worklist", "nope"])
