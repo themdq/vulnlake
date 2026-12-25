@@ -230,8 +230,9 @@ def _extract_osv(args: argparse.Namespace) -> None:
     now = datetime.now(UTC)
     # Read first: a saved inventory that cannot be loaded would fail every later load.
     purls = _inventory_purls()
-    _report("inventory", inventory.extract(inventory.CONFIG, args.raw_root, now))
     _report("osv", osv.extract(purls, args.raw_root, now, get=http.get, post=http.post))
+    # Saved last: if OSV is down, a changed inventory would be left without its matches.
+    _report("inventory", inventory.extract(inventory.CONFIG, args.raw_root, now))
 
 
 def _inventory_purls() -> list[str]:
