@@ -5,13 +5,15 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
 from vulnlake import bod
 
 RULES = Path("config/rules/v1.yml")
+
+type Lake = Literal["local", "aws"]
 
 
 class DbtError(Exception):
@@ -29,18 +31,23 @@ def run(
     rules: dict[str, Any] | None = None,
     artifacts: Path | None = None,
     variables: dict[str, Any] | None = None,
+    lake: Lake = "local",
 ) -> str:
-    """Run from the repository root. Returns dbt's output."""
+    """Run from the repository root. Returns dbt's output.
+
+    On `aws`, dbt runs on Athena and `database` is not used.
+    """
     values = {"rules": rules or load_rules(), "bod": bod.load().as_variable()}
     values |= variables or {}
     command = [str(Path(sys.executable).with_name("dbt")), *args]
-    command += ["--project-dir", "dbt", "--profiles-dir", "dbt"]
+    command += ["--project-dir", "dbt", "--profiles-dir", "dbt", "--target", lake]
     command += ["--vars", json.dumps(values, default=str)]
     if artifacts:
         command += ["--target-path", str(artifacts / "target"), "--log-path", str(artifacts)]
+    settings = {"VULNLAKE_DUCKDB": str(database)} if lake == "local" else {}
     result = subprocess.run(
         command,
-        env=os.environ | {"VULNLAKE_DUCKDB": str(database)},
+        env=os.environ | settings,
         capture_output=True,
         text=True,
         check=False,

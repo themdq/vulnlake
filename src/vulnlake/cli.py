@@ -62,7 +62,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     load = commands.add_parser("load", help="load new raw files into bronze")
     load.set_defaults(run=_load)
 
-    build = commands.add_parser("build", help="build and test the models, then the extract")
+    build = commands.add_parser("build", help="build and test the models, then the local extract")
     build.set_defaults(run=_build)
 
     daily = commands.add_parser(
@@ -106,10 +106,13 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 def _check_aws(args: argparse.Namespace) -> None:
     """Stop early, before anything is fetched or written."""
+    if args.command in ("backtest", "worklist"):  # they read the extract, or DuckDB itself
+        sys.exit(f"{args.command}: run it locally")
     # A list of what works, so that a command added later is refused until it is listed.
-    if args.command not in ("extract", "load", "daily", "check-sources"):
+    needs_bucket = ("extract", "load", "build", "daily", "as-of", "dbt")
+    if args.command not in (*needs_bucket, "check-sources"):
         sys.exit(f"{args.command}: not available on aws yet")
-    if args.command in ("extract", "load", "daily") and not os.environ.get("VULNLAKE_BUCKET"):
+    if args.command in needs_bucket and not os.environ.get("VULNLAKE_BUCKET"):
         sys.exit("--lake aws: set VULNLAKE_BUCKET to the name of the bucket")
 
 
@@ -225,8 +228,7 @@ def _daily(args: argparse.Namespace) -> None:
         # A missing EPSS day still fails the run, but not before the rest is usable.
         if extracted:
             _load_bronze(args)
-            if args.lake == "local":
-                _build(args)
+            _build(args)
 
 
 def _yesterday() -> date:
@@ -236,8 +238,9 @@ def _yesterday() -> date:
 
 def _build(args: argparse.Namespace) -> None:
     database = args.data_dir / "lake.duckdb"
-    dbt.run(database, "build")
-    extract_parquet.write(database, args.data_dir / "extract", dbt.load_rules(), _yesterday())
+    dbt.run(database, "build", lake=args.lake)
+    if args.lake == "local":
+        extract_parquet.write(database, args.data_dir / "extract", dbt.load_rules(), _yesterday())
     print("dbt: build passed")
 
 
@@ -252,6 +255,7 @@ def _as_of(args: argparse.Namespace) -> None:
         args.data_dir / "lake.duckdb",
         *("--quiet", "show", "--select", "known_as_of", "--output", "json"),
         variables={"as_of": f"{args.date} 00:00:00", "cve_id": args.cve_id},
+        lake=args.lake,
     )
     print(json.dumps(json.loads(output[output.index("{") :])["show"], indent=2))
 
@@ -267,7 +271,7 @@ def _worklist(args: argparse.Namespace) -> None:
 
 
 def _dbt(args: argparse.Namespace) -> None:
-    print(dbt.run(args.data_dir / "lake.duckdb", *args.dbt_args))
+    print(dbt.run(args.data_dir / "lake.duckdb", *args.dbt_args, lake=args.lake))
 
 
 def _backtest(args: argparse.Namespace) -> None:

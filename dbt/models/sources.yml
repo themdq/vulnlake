@@ -1,5 +1,6 @@
 sources:
   - name: bronze
+    schema: "{{ env_var('VULNLAKE_SCHEMA_PREFIX', '') }}bronze"
     description: Written by Python from raw files. One row per source record, with lineage.
     tables:
       - name: kev_snapshot
@@ -13,6 +14,7 @@ sources:
       - name: osv_match
         description: One package, advisory and CVE per OSV snapshot.
   - name: ops
+    schema: "{{ env_var('VULNLAKE_SCHEMA_PREFIX', '') }}ops"
     tables:
       - name: manifest
         description: One row per fetched file.

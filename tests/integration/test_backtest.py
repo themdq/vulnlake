@@ -5,6 +5,7 @@ that count are from 07-01. Several cases would be "caught" only by looking past 
 """
 
 import json
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -75,10 +76,17 @@ EXPECTED_SIGNAL = {
     "CVE-1-9": ("Backlog", "missed"),
     "CVE-1-10": ("Likely", "caught"),
 }
+BASELINES = [
+    ("cvss_critical", {"CVE-1-5"}),
+    ("epss_only", {"CVE-1-2", "CVE-1-10"}),
+    ("ssvc_only", {"CVE-1-1", "CVE-1-4"}),
+]
+SSVC_AS_OF = (("2026-07-02", "none"), ("2026-07-03", "active"))  # of CVE-1-6
+MODELS = ("--select", "+backtest_event", "+backtest_workload")
 
 
-def build_lake(folder: Path, cutoff: datetime = FOREVER) -> Path:
-    """Bronze with only the rows public before the cutoff, then dbt."""
+def bronze(cutoff: datetime = FOREVER) -> Iterator[tuple[TableDefinition, pa.Table]]:
+    """Bronze with only the rows public before the cutoff."""
     filler = {"run_id": "r", "source_version": "s", "commit_sha": "c", "record_blob": "b"}
     text = dict.fromkeys(
         ["vendor_project", "product", "vulnerability_name", "short_description", "required_action"],
@@ -110,20 +118,24 @@ def build_lake(folder: Path, cutoff: datetime = FOREVER) -> Path:
         for day in (1, 2, 3, 4)
         for cve_id, scores in EPSS.items()
     ]
-    folder.mkdir(exist_ok=True)
     tables: list[tuple[TableDefinition, list[Row]]] = [
         (CVE_CHANGE, [filler | row for row in CVES]),
         (KEV_SNAPSHOT, kev_rows),
         (EPSS_DAILY, epss_rows),
     ]
+    for definition, rows in tables:
+        kept = [row for row in rows if row["known_at"] < cutoff]
+        yield definition, pa.Table.from_pylist(kept, schema=definition.schema)
+
+
+def build_lake(folder: Path, cutoff: datetime = FOREVER) -> Path:
+    folder.mkdir(exist_ok=True)
     with duckdb.connect(str(folder / "lake.duckdb")) as connection:
         connection.execute("create schema bronze")
-        for definition, rows in tables:
-            kept = [row for row in rows if row["known_at"] < cutoff]
-            connection.register("rows", pa.Table.from_pylist(kept, schema=definition.schema))
+        for definition, rows in bronze(cutoff):
+            connection.register("rows", rows)
             connection.execute(f"create table {definition.name} as select * from rows")
-    models = ("--select", "+backtest_event", "+backtest_workload")
-    dbt.run(folder / "lake.duckdb", "run", *models, artifacts=folder)
+    dbt.run(folder / "lake.duckdb", "run", *MODELS, artifacts=folder)
     return folder / "lake.duckdb"
 
 
@@ -145,14 +157,7 @@ def test_every_hand_worked_case_gets_the_expected_tier_and_outcome(lake: Path) -
     assert {cve_id: (tier, outcome) for cve_id, tier, outcome in rows} == EXPECTED_SIGNAL
 
 
-@pytest.mark.parametrize(
-    ("rule", "caught"),
-    [
-        ("cvss_critical", {"CVE-1-5"}),
-        ("epss_only", {"CVE-1-2", "CVE-1-10"}),
-        ("ssvc_only", {"CVE-1-1", "CVE-1-4"}),
-    ],
-)
+@pytest.mark.parametrize(("rule", "caught"), BASELINES)
 def test_baselines_catch_only_what_their_one_source_shows(
     lake: Path, rule: str, caught: set[str]
 ) -> None:
@@ -242,7 +247,7 @@ def test_report_and_inputs_are_written_from_the_tables(lake: Path, tmp_path: Pat
 def test_as_of_command_answers_for_one_cve_and_date(
     lake: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    for day, exploitation in (("2026-07-02", "none"), ("2026-07-03", "active")):
+    for day, exploitation in SSVC_AS_OF:
         cli.main(["--data-dir", str(lake.parent), "as-of", day, "CVE-1-6"])
         (row,) = json.loads(capsys.readouterr().out)
         assert (row["cve_id"], row["ssvc_exploitation"]) == ("CVE-1-6", exploitation)

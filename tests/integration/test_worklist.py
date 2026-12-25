@@ -71,9 +71,8 @@ def save_matches(data: Path, when: datetime, advisories: list[dict[str, Any]]) -
     save_snapshot(data, "osv", when, zstd.compress(json.dumps(snapshot).encode()))
 
 
-@pytest.fixture(scope="module")
-def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    data = tmp_path_factory.mktemp("worklist")
+def load_bronze(data: Path) -> None:
+    """Save the raw files of every case, and load them."""
     listed_early = item("CVE-1-1", dateAdded="2026-11-20")
     save_kev(data, datetime(2026, 11, 20, 15, tzinfo=UTC), [listed_early])
     listed_late = item("CVE-1-2", dateAdded="2026-12-02")
@@ -101,6 +100,12 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
     without_cve_3 = [a for a in ADVISORIES if not a["id"].endswith("-3")]
     save_matches(data, MATCHED + timedelta(days=1), without_cve_3)
     cli.main(["--data-dir", str(data), "load"])
+
+
+@pytest.fixture(scope="module")
+def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    data = tmp_path_factory.mktemp("worklist")
+    load_bronze(data)
     # The backtest has its own fixture: test_backtest.py.
     dbt.run(data / "lake.duckdb", "build", *WITHOUT_BACKTEST, artifacts=data)
     with duckdb.connect(str(data / "lake.duckdb")) as connection:

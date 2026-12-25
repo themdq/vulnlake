@@ -24,7 +24,7 @@ from tests.git_upstream import GitUpstream
 from tests.integration.test_daily import commit_catalog, commit_record
 from tests.integration.test_worklist import ADVISORIES, save_matches, save_snapshot
 from tests.lake import cve_record, item, save_cve_changes, save_epss, save_kev
-from vulnlake import cli, http
+from vulnlake import cli, dbt, http
 from vulnlake.extract import cve, kev
 from vulnlake.lake import catalog as lake_catalog
 from vulnlake.lake.catalog import glue_catalog, local_catalog
@@ -221,8 +221,11 @@ def daily_sources(
     )
 
 
-def test_daily_with_an_epss_gap_still_loads_then_fails(
-    aws: None, daily_sources: None, tmp_path: Path
+def test_daily_with_an_epss_gap_still_loads_and_builds_then_fails(
+    aws: None,
+    daily_sources: None,
+    dbt_calls: list[tuple[tuple[str, ...], str]],
+    tmp_path: Path,
 ) -> None:
     yesterday = str(datetime.now(UTC).date() - timedelta(days=1))
 
@@ -232,10 +235,14 @@ def test_daily_with_an_epss_gap_still_loads_then_fails(
     assert stop.value.code == 1
     assert len(cloud_rows("bronze.kev_snapshot")) == 1
     assert len(cloud_rows("bronze.cve_change")) == 1
+    assert dbt_calls == [(("build",), "aws")]
 
 
 def test_daily_loads_nothing_if_the_push_fails(
-    aws: None, daily_sources: None, tmp_path: Path
+    aws: None,
+    daily_sources: None,
+    dbt_calls: list[tuple[tuple[str, ...], str]],
+    tmp_path: Path,
 ) -> None:
     data = tmp_path / "data"
     conflicting_raw_file(data)
@@ -245,10 +252,15 @@ def test_daily_loads_nothing_if_the_push_fails(
         run(data, "daily", "--from", today)
 
     nothing_is_loaded()
+    assert dbt_calls == []
 
 
-def test_daily_extracts_pushes_and_loads_without_building(
-    aws: None, daily_sources: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_daily_extracts_pushes_loads_and_builds(
+    aws: None,
+    daily_sources: None,
+    dbt_calls: list[tuple[tuple[str, ...], str]],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     today = str(datetime.now(UTC).date())  # no file yet, and that is not an error
 
@@ -258,7 +270,8 @@ def test_daily_extracts_pushes_and_loads_without_building(
     assert output.count("raw: pulled") == 1
     assert output.count("raw: pushed 4 files") == 1
     assert output.count("cve: loaded 1 files, 1 rows") == 1
-    assert "dbt" not in output
+    assert output.endswith("dbt: build passed\n")
+    assert dbt_calls == [(("build",), "aws")]
     assert not (tmp_path / "data" / "lake.duckdb").exists()
 
 
@@ -281,19 +294,47 @@ def test_the_same_raw_files_give_the_same_rows_on_both_lakes(aws: None, tmp_path
             assert cloud_rows(table) == expected, table
 
 
+@pytest.mark.parametrize("command", [["backtest", "--no-fetch"], ["worklist", "web"]])
+def test_commands_that_read_the_local_extract_say_so(command: list[str], tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match=f"{command[0]}: run it locally"):
+        run(tmp_path, *command)
+
+
+@pytest.fixture
+def dbt_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[str, ...], str]]:
+    """What dbt was asked to do, and on which lake. moto has no Athena to run it on."""
+    calls: list[tuple[tuple[str, ...], str]] = []
+
+    def fake_run(_: Path, *args: str, lake: str = "local", **__: Any) -> str:
+        calls.append((args, lake))
+        return '{"show": []}'
+
+    monkeypatch.setattr(dbt, "run", fake_run)
+    return calls
+
+
 @pytest.mark.parametrize(
-    "command",
+    ("command", "first"),
     [
-        ["build"],
-        ["backtest", "--no-fetch"],
-        ["worklist", "web"],
-        ["as-of", "2026-09-01", "CVE-2023-20867"],
-        ["dbt", "build"],
+        (["build"], "build"),
+        (["dbt", "test", "--select", "kev_history"], "test"),
+        (["as-of", "2026-09-01", "CVE-2023-20867"], "--quiet"),
     ],
 )
-def test_commands_that_are_not_on_aws_yet_say_so(command: list[str], tmp_path: Path) -> None:
-    with pytest.raises(SystemExit, match="not available on aws yet"):
-        run(tmp_path, *command)
+def test_dbt_commands_run_on_athena_and_write_nothing_locally(
+    command: list[str],
+    first: str,
+    dbt_calls: list[tuple[tuple[str, ...], str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VULNLAKE_BUCKET", BUCKET)
+
+    run(tmp_path / "data", *command)
+
+    ((args, lake),) = dbt_calls
+    assert (args[0], lake) == (first, "aws")
+    assert not (tmp_path / "data").exists(), "no Parquet extract"
 
 
 def test_a_command_added_later_is_refused_on_aws_until_allowed() -> None:
@@ -309,7 +350,17 @@ def test_check_sources_is_allowed_on_aws_without_a_bucket(
     cli._check_aws(argparse.Namespace(command="check-sources"))
 
 
-@pytest.mark.parametrize("command", [["load"], ["daily"], ["extract", "kev"]])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["load"],
+        ["daily"],
+        ["extract", "kev"],
+        ["build"],
+        ["dbt", "build"],
+        ["as-of", "2026-09-01", "CVE-2023-20867"],
+    ],
+)
 def test_aws_needs_a_bucket(
     command: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

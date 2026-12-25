@@ -10,6 +10,8 @@ flags:
   send_anonymous_usage_stats: false
 models:
   vulnlake:
+    # dbt-athena would create Hive tables otherwise. DuckDB has no such setting.
+    +table_type: "{{ 'iceberg' if target.type == 'athena' else none }}"
     silver:
       +schema: silver
       +materialized: table

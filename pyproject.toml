@@ -62,5 +62,6 @@ ignore_missing_imports = true
 [tool.pytest]
 testpaths = ["tests"]
 addopts = ["-ra"]
+markers = ["athena: runs on real AWS; skipped unless VULNLAKE_TEST_BUCKET is set"]
 strict = true
 filterwarnings = ["error"]

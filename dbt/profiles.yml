@@ -9,3 +9,15 @@ vulnlake:
       threads: 4
       settings:
         TimeZone: UTC  # as Athena does, so casts to date agree
+    # `vulnlake --lake aws`. VULNLAKE_SCHEMA_PREFIX is for tests: it keeps their databases
+    # and files apart from the real ones.
+    aws:
+      type: athena
+      region_name: "{{ env_var('AWS_REGION', '') or 'us-east-1' }}"
+      database: awsdatacatalog
+      schema: "{{ env_var('VULNLAKE_SCHEMA_PREFIX', '') }}silver"
+      work_group: vulnlake  # sets where query results go, and a scan limit
+      s3_data_dir: "s3://{{ env_var('VULNLAKE_BUCKET') }}/warehouse/{{ env_var('VULNLAKE_SCHEMA_PREFIX', '') }}dbt/"
+      # A new folder for each build: a rebuild makes the new table before it drops the old one.
+      s3_data_naming: schema_table_unique
+      threads: 4
