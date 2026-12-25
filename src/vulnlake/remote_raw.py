@@ -82,6 +82,8 @@ class RemoteRaw:
 
         def upload_raw(entry: ManifestEntry, sidecar: Path) -> None:
             raw = _raw_file(sidecar)
+            if not raw.exists():
+                raise self._nowhere(entry)
             # Checked first: what is in S3 can never be replaced.
             if _sha256(raw) != entry.sha256:
                 raise ValueError(f"{entry.path} does not match its recorded hash")
@@ -117,8 +119,20 @@ class RemoteRaw:
         """Download one raw file if it is missing here."""
         target = raw_root / entry.path
         if not target.exists():
-            body = self._client.get_object(Bucket=self._bucket, Key=_PREFIX + entry.path)["Body"]
-            _write(target, body.iter_chunks(_CHUNK), entry)
+            try:
+                found = self._client.get_object(Bucket=self._bucket, Key=_PREFIX + entry.path)
+            except ClientError as error:
+                if error.response["Error"]["Code"] != "NoSuchKey":
+                    raise
+                raise self._nowhere(entry) from error
+            _write(target, found["Body"].iter_chunks(_CHUNK), entry)
+
+    def _nowhere(self, entry: ManifestEntry) -> FileNotFoundError:
+        return FileNotFoundError(
+            f"{entry.path} is neither here nor in s3://{self._bucket}, only its manifest is here. "
+            "Set VULNLAKE_BUCKET to the bucket it came from, and get it with: "
+            "uv run vulnlake --lake aws pull"
+        )
 
     def _sidecars(self) -> set[str]:
         """Paths of the manifest sidecars in S3, relative to the raw root."""

@@ -231,10 +231,18 @@ def test_a_sidecar_whose_raw_file_is_nowhere_holds_back_newer_ones(
     save(tmp_path, run_id="run-2", known_at=WHEN + timedelta(days=1))
     (tmp_path / entry.path).unlink()
 
-    with pytest.raises(FileNotFoundError, match=r"kev\.json"):
+    with pytest.raises(FileNotFoundError, match=f"{entry.path} .*bucket it came from"):
         RemoteRaw(BUCKET, s3).push(tmp_path)
 
     assert sidecars(s3) == []
+
+
+def test_pull_names_a_raw_file_that_belongs_to_another_bucket(s3: S3Client, tmp_path: Path) -> None:
+    entry = save(tmp_path)
+    (tmp_path / entry.path).unlink()
+
+    with pytest.raises(FileNotFoundError, match=f"{entry.path} .*bucket it came from"):
+        RemoteRaw(BUCKET, s3).pull(tmp_path)
 
 
 def test_push_ignores_pulled_sidecars_without_their_raw_files(s3: S3Client, tmp_path: Path) -> None:

@@ -35,6 +35,8 @@ jobs:
           path: data/cache
           key: sources-${{ github.run_id }}
           restore-keys: sources-
+      # A run that was killed during a fetch leaves git's locks, and they block every later one.
+      - run: mkdir -p data/cache && find data/cache -name '*.lock' -type f -delete
       # Last before the run, because the session lasts one hour at most.
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:

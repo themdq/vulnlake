@@ -1,11 +1,16 @@
 """The hosted run writes to the real lake, so what may start it and with which rights is fixed."""
 
 import re
+import subprocess
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+
+from tests.git_upstream import GitUpstream
+from vulnlake.extract.git import SourceUnavailableError, fetch
 
 WORKFLOW = Path(__file__).parents[2] / ".github" / "workflows" / "daily.yml"
 
@@ -78,3 +83,27 @@ def test_the_source_cache_is_kept_between_runs_even_failed_ones(job: dict[str, A
     # A key is never overwritten, so each run saves its own and starts from the newest.
     assert "${{ github.run_id }}" in settings["key"]
     assert settings["key"].startswith(settings["restore-keys"])
+
+
+def test_locks_left_by_a_killed_fetch_are_removed_from_the_restored_cache(
+    job: dict[str, Any], tmp_path: Path
+) -> None:
+    names = [step.get("uses", "").split("@")[0] for step in job["steps"]]
+    cleanup = job["steps"][names.index("actions/cache/restore") + 1]["run"]
+    subprocess.run(["bash", "-ec", cleanup], cwd=tmp_path, check=True)  # the first run: no cache
+
+    upstream = GitUpstream(tmp_path / "upstream")
+    upstream.commit({"a": "1"}, "2026-06-14T00:00:00Z")
+    clone = tmp_path / "data" / "cache" / "source.git"
+    fetch(clone, upstream.url, since=date(2026, 6, 1))
+    upstream.commit({"a": "2"}, "2026-06-15T00:00:00Z")
+    locks = [clone / "refs" / "heads" / "upstream.lock", clone / "shallow.lock"]
+    for lock in locks:
+        lock.touch()
+    with pytest.raises(SourceUnavailableError, match="lock"):
+        fetch(clone, upstream.url)
+
+    subprocess.run(["bash", "-ec", cleanup], cwd=tmp_path, check=True)
+
+    assert not any(lock.exists() for lock in locks)
+    fetch(clone, upstream.url)
