@@ -42,13 +42,14 @@ paths:
       summary: Every CVE matched to an asset, soonest deadline first
       description: >
         404 means an asset that is unknown or never had a match, or a day without data for it:
-        no EPSS scores, or before its first match.
+        no EPSS scores, before its first match, or when it was not in the inventory. The newest
+        day is that of all assets, so an asset that left the inventory needs an as_of.
       parameters:
         - {name: id, in: path, required: true, schema: {type: string}}
         - {name: as_of, in: query, description: The newest day if left out, schema: {type: string, format: date}}
       responses:
         "200":
-          description: One item per CVE. Empty means that nothing is left to fix
+          description: One item per CVE. Nothing is left to fix only if without_cve is empty too
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Worklist"}
@@ -96,7 +97,7 @@ components:
     Worklist:
       type: object
       additionalProperties: false
-      required: [asset_id, as_of, items]
+      required: [asset_id, as_of, items, without_cve]
       properties:
         asset_id: {type: string}
         as_of: {type: string, format: date}
@@ -116,6 +117,17 @@ components:
               ssvc_assumed: {type: boolean}
               clock_start: {type: string, format: date}
               due_date: {type: string, format: date, nullable: true, description: Null means the next upgrade}
+        without_cve:
+          type: array
+          description: Advisories without a CVE, so without a tier or deadline. Normally empty
+          items:
+            type: object
+            additionalProperties: false
+            required: [package, osv_id, summary]
+            properties:
+              package: {type: string}
+              osv_id: {type: string}
+              summary: {type: string, nullable: true}
     Backtest:
       type: object
       additionalProperties: false

@@ -214,6 +214,12 @@ type worklistItem struct {
 	DueDate     *string  `json:"due_date"`
 }
 
+type advisory struct {
+	Package string  `json:"package"`
+	OsvID   string  `json:"osv_id"`
+	Summary *string `json:"summary"`
+}
+
 func (a *api) worklist(r *http.Request) (any, error) {
 	asset := r.PathValue("id")
 	asOf, err := asOfDate(r)
@@ -257,34 +263,73 @@ func (a *api) worklist(r *http.Request) (any, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return map[string]any{"asset_id": asset, "as_of": *asOf, "items": items}, nil
+	withoutCve, err := a.withoutCve(r.Context(), asset, *asOf)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"asset_id": asset, "as_of": *asOf, "items": items, "without_cve": withoutCve}, nil
 }
 
-// worklistDay is the wanted day, or the newest one. An empty list on it means that nothing is
-// left to fix, so a day that says nothing about the asset is an error: one without EPSS scores,
-// or from before the first match. The same rule as days() in worklist.py.
-func (a *api) worklistDay(ctx context.Context, asset string, wanted *string) (*string, error) {
+// withoutCve lists the advisories that have no CVE, so no tier or deadline.
+func (a *api) withoutCve(ctx context.Context, asset, asOf string) ([]advisory, error) {
 	query := `
-		select any_value(a.first_match) is not null, max(d.as_of_date)
-		from (
+		select package, osv_id, summary from ` + a.from("silver.component_vuln") + `
+		where asset_id = $1 and cve_id is null and valid_from < cast($2 as date)
+			and (valid_to is null or valid_to >= cast($2 as date))
+		order by package, osv_id`
+	rows, err := a.db.QueryContext(ctx, query, asset, asOf)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := []advisory{}
+	for rows.Next() {
+		var next advisory
+		if err := rows.Scan(&next.Package, &next.OsvID, &next.Summary); err != nil {
+			return nil, err
+		}
+		found = append(found, next)
+	}
+	return found, rows.Err()
+}
+
+// worklistDay is the wanted day, or the newest one of all assets. An empty list on it means that
+// nothing is left to fix, so a day that says nothing about the asset is an error: without EPSS
+// scores, before the first match, or when it is not in the inventory. The same rule as days() in
+// worklist.py.
+func (a *api) worklistDay(ctx context.Context, asset string, wanted *string) (*string, error) {
+	workload, inventory := a.from("gold.backtest_workload"), a.from("silver.asset_component")
+	query := `
+		with matched as (
 			select min(valid_from) as first_match
 			from ` + a.from("silver.component_vuln") + ` where asset_id = $1
-		) as a
-		left join ` + a.from("gold.backtest_workload") + ` as d
-			on d.as_of_date > a.first_match
-			and ($2 is null or d.as_of_date = cast($2 as date))`
-	var known bool
-	var found *time.Time
-	if err := a.db.QueryRowContext(ctx, query, asset, wanted).Scan(&known, &found); err != nil {
+		), wanted as (
+			select coalesce(cast($2 as date), max(as_of_date)) as day from ` + workload + `
+		)
+		select w.day, m.first_match is not null, coalesce(
+			w.day > m.first_match
+			and w.day in (select as_of_date from ` + workload + `)
+			and exists (
+				select 1 from ` + inventory + `
+				where asset_id = $1 and valid_from < w.day and (valid_to is null or valid_to >= w.day)
+			), false)
+		from matched as m, wanted as w`
+	var chosen *time.Time
+	var known, shown bool
+	if err := a.db.QueryRowContext(ctx, query, asset, wanted).Scan(&chosen, &known, &shown); err != nil {
 		return nil, err
 	}
 	if !known {
 		return nil, problem{http.StatusNotFound, "unknown asset, or nothing ever matched it"}
 	}
-	if found == nil {
-		return nil, problem{http.StatusNotFound, "no data for this asset on that day, or none yet"}
+	if chosen == nil {
+		return nil, problem{http.StatusNotFound, "no day has EPSS scores yet"}
 	}
-	return day(found), nil
+	if !shown {
+		return nil, problem{http.StatusNotFound, "no worklist for this asset on " + *day(chosen) +
+			": no EPSS scores, before its first match, or not in the inventory"}
+	}
+	return day(chosen), nil
 }
 
 func (a *api) backtest(*http.Request) (any, error) {

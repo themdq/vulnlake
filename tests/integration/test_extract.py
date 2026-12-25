@@ -20,9 +20,10 @@ TIERS = ["Exploited", "Likely", "Severe", "Backlog"]
 
 @pytest.fixture(scope="module")
 def extract(backtest_lake: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:  # noqa: F811
-    """The hand-worked backtest, plus one CVE matched to three assets.
+    """The hand-worked backtest, plus one CVE matched to four assets.
 
-    `web` still has it, `worker` got rid of it, and `new` was matched after the newest day began.
+    `web` still has it, `worker` got rid of it, `new` was matched after the newest day began, and
+    `gone` was taken out of config/assets.yml.
     """
     with duckdb.connect(str(backtest_lake)) as connection:
         connection.execute("set TimeZone = 'UTC'")
@@ -36,8 +37,18 @@ def extract(backtest_lake: Path, tmp_path_factory: pytest.TempPathFactory) -> Pa
                 ('web', timestamptz '2026-07-01 00:00:00+00', null),
                 ('worker', timestamptz '2026-07-01 00:00:00+00',
                     timestamptz '2026-07-03 12:00:00+00'),
-                ('new', timestamptz '2026-07-05 06:00:00+00', null)
+                ('new', timestamptz '2026-07-05 06:00:00+00', null),
+                ('gone', timestamptz '2026-07-01 00:00:00+00',
+                    timestamptz '2026-07-03 12:00:00+00')
             ) as t(asset_id, valid_from, valid_to)
+            """
+        )
+        connection.execute(
+            """
+            create table silver.asset_component as select
+                asset_id, 'a' as package, timestamptz '2026-06-30 00:00:00+00' as valid_from,
+                if(asset_id = 'gone', timestamptz '2026-07-03 12:00:00+00', null) as valid_to
+            from (values ('web'), ('worker'), ('new'), ('gone')) as t(asset_id)
             """
         )
         connection.execute(
@@ -52,7 +63,9 @@ def extract(backtest_lake: Path, tmp_path_factory: pytest.TempPathFactory) -> Pa
                          ('web', date '2026-07-04', date '2026-07-05'),
                          ('web', date '2026-07-05', date '2026-07-05'),
                          ('worker', date '2026-07-02', date '2026-08-30'),
-                         ('worker', date '2026-07-03', date '2026-07-05')
+                         ('worker', date '2026-07-03', date '2026-07-05'),
+                         ('gone', date '2026-07-02', date '2026-08-30'),
+                         ('gone', date '2026-07-03', date '2026-07-05')
             ) as t(asset_id, as_of_date, due_date)
             """
         )
@@ -96,6 +109,18 @@ def test_a_worklist_clears_when_nothing_is_left(extract: Path) -> None:
     assert "As of 2026-07-05 00:00 UTC: nothing to upgrade" in text
     assert "|" not in text, "no empty tables"
     assert "deadlines" not in text
+
+
+def test_an_asset_that_left_the_inventory_is_an_error_and_not_an_empty_worklist(
+    extract: Path,
+) -> None:
+    with extract_parquet.connect(extract) as connection:
+        with pytest.raises(LookupError, match="not in the inventory on 2026-07-05"):
+            worklist.read(connection, "gone", TIERS)
+        with pytest.raises(LookupError, match="no worklist for 'gone' on 2026-07-04"):
+            worklist.read(connection, "gone", TIERS, as_of=date(2026, 7, 4))
+        before = worklist.read(connection, "gone", TIERS, as_of=date(2026, 7, 3))
+    assert [package.name for package in before.packages] == ["a"]
 
 
 def test_an_advisory_without_a_cve_is_shown_even_if_nothing_else_is_left() -> None:
@@ -166,12 +191,45 @@ def test_dashboard_shows_the_worklist(app: AppTest) -> None:
 
 
 def test_dashboard_shows_when_nothing_is_left(app: AppTest) -> None:
-    assert app.selectbox[0].options == ["web", "worker"], "no day to show for `new` yet"
+    assert app.selectbox[0].options == ["web", "worker", "gone"], "no day for `new` yet"
     app.selectbox[0].set_value("worker").run()
     assert not app.exception
     assert app.selectbox[1].options == ["2026-07-05", "2026-07-04", "2026-07-03", "2026-07-02"]
     assert any("Nothing to upgrade" in text.value for text in app.info)
     assert not [t for t in app.dataframe if "Package" in t.value.columns]
+
+
+def test_dashboard_says_that_an_asset_left_the_inventory(app: AppTest) -> None:
+    assert not app.warning
+    app.selectbox[0].set_value("gone").run()
+    assert not app.exception
+    assert app.selectbox[1].options == ["2026-07-03", "2026-07-02"]
+    (warning,) = app.warning
+    assert "not in the inventory on 2026-07-05" in warning.value
+
+
+@pytest.mark.parametrize(
+    ("table", "text"),
+    [
+        ("gold.backtest_workload", "no day to show"),
+        ("silver.component_vuln", "No matches yet"),
+    ],
+)
+def test_dashboard_says_why_there_is_no_worklist(
+    app: AppTest,
+    extract: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    table: str,
+    text: str,
+) -> None:
+    folder = copytree(extract, tmp_path / "empty")
+    file = f"{table}.parquet"
+    duckdb.connect().execute(f"copy (from '{extract / file}' limit 0) to '{folder / file}'")
+    monkeypatch.setenv("VULNLAKE_EXTRACT", str(folder))
+    app.run()
+    assert not app.exception
+    assert [text in info.value for info in app.info] == [True]
 
 
 def test_dashboard_never_shows_a_rate_without_interval_workload_and_caveat(app: AppTest) -> None:

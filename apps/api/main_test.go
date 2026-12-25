@@ -34,14 +34,23 @@ var tables = map[string]string{
 			('CVE-1-1', timestamptz '2026-07-04 18:00:00+00', null, false, null, null)
 		) as t(cve_id, valid_from, valid_to, is_listed, date_added, ransomware_use)`,
 	"silver.component_vuln": `
-		select * from (values
+		select *, 'c' as package, 'GHSA-9' as osv_id, 'text' as summary from (values
 			('web', 'pkg:pypi/a@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', cast(null as timestamptz)),
+			('worker', 'pkg:pypi/c@1', null, timestamptz '2026-07-01 00:00:00+00', null),
+			('gone', 'pkg:pypi/a@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', timestamptz '2026-07-02 12:00:00+00'),
 			('web', 'pkg:pypi/b@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', null),
 			('web', 'pkg:pypi/a@1', 'CVE-1-2', timestamptz '2026-07-01 00:00:00+00', null),
 			('web', 'pkg:pypi/old@1', 'CVE-1-2', timestamptz '2026-07-01 00:00:00+00', timestamptz '2026-07-02 12:00:00+00'),
 			('worker', 'pkg:pypi/a@1', 'CVE-1-1', timestamptz '2026-07-01 00:00:00+00', timestamptz '2026-07-02 12:00:00+00'),
 			('new', 'pkg:pypi/a@1', 'CVE-1-1', timestamptz '2026-07-03 06:00:00+00', null)
 		) as t(asset_id, purl, cve_id, valid_from, valid_to)`,
+	"silver.asset_component": `
+		select * from (values
+			('web', timestamptz '2026-06-30 00:00:00+00', cast(null as timestamptz)),
+			('worker', timestamptz '2026-06-30 00:00:00+00', null),
+			('new', timestamptz '2026-06-30 00:00:00+00', null),
+			('gone', timestamptz '2026-06-30 00:00:00+00', timestamptz '2026-07-02 12:00:00+00')
+		) as t(asset_id, valid_from, valid_to)`,
 	"gold.backtest_workload": `
 		select * from (values
 			('signal', date '2026-07-02'), ('epss_only', date '2026-07-02'),
@@ -49,6 +58,7 @@ var tables = map[string]string{
 		) as t(rule_name, as_of_date)`,
 	"gold.asset_deadline": `
 		select * from (values
+			(date '2026-07-02', 'gone', 'CVE-1-1', 'Severe', 'cvss_at_least 9.0', false, '60D', true, date '2026-07-01', date '2026-08-30'),
 			(date '2026-07-02', 'worker', 'CVE-1-1', 'Severe', 'cvss_at_least 9.0', false, '60D', true, date '2026-07-01', date '2026-08-30'),
 			(date '2026-07-02', 'web', 'CVE-1-1', 'Severe', 'cvss_at_least 9.0', false, '60D', true, date '2026-07-01', date '2026-08-30'),
 			(date '2026-07-03', 'web', 'CVE-1-2', 'Backlog', null, false, 'FSU', false, date '2026-07-01', null),
@@ -195,6 +205,30 @@ func TestAKnownAssetWithNothingLeftHasAnEmptyWorklist(t *testing.T) {
 	}
 	if _, body := get(t, folder, "/v1/assets/worker/worklist?as_of=2026-07-02"); len(body["items"].([]any)) != 1 {
 		t.Errorf("before it was fixed: got %v", body)
+	}
+}
+
+func TestAdvisoriesWithoutACveAreInTheWorklist(t *testing.T) {
+	folder := fixture(t)
+	for asset, want := range map[string]string{
+		"web":    "[]",
+		"worker": "[map[osv_id:GHSA-9 package:c summary:text]]", // though no CVE is left
+	} {
+		_, body := get(t, folder, "/v1/assets/"+asset+"/worklist")
+		if got := fmt.Sprint(body["without_cve"]); got != want {
+			t.Errorf("%s: got %s, want %s", asset, got, want)
+		}
+	}
+}
+
+func TestAnAssetThatLeftTheInventoryHasNoNewestWorklist(t *testing.T) {
+	folder := fixture(t)
+	status, body := get(t, folder, "/v1/assets/gone/worklist")
+	if status != 404 || !strings.Contains(fmt.Sprint(body["error"]), "not in the inventory") {
+		t.Errorf("got %d %v", status, body)
+	}
+	if status, body := get(t, folder, "/v1/assets/gone/worklist?as_of=2026-07-02"); status != 200 {
+		t.Errorf("before it left: got %d %v", status, body)
 	}
 }
 

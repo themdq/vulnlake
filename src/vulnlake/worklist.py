@@ -57,24 +57,37 @@ class Worklist:
     """Package, advisory and summary. These have no KEV, EPSS or SSVC data to rank them by."""
 
 
+def newest_day(connection: duckdb.DuckDBPyConnection) -> date | None:
+    """There is a workload for every EPSS day, even if no asset has anything left to fix."""
+    rows = connection.execute("select max(as_of_date) from gold.backtest_workload").fetchall()
+    day: date | None = rows[0][0]
+    return day
+
+
 def days(connection: duckdb.DuckDBPyConnection) -> dict[str, list[date]]:
     """Every asset that ever had a match, and the days that can be shown for it, newest first.
 
-    Before the first match there is nothing to say, which is not the same as nothing to upgrade.
-    The connection must use UTC.
+    Before its first match, or while it is not in the inventory, there is nothing to say about
+    an asset. That is not the same as nothing to upgrade. The connection must use UTC.
     """
     found: dict[str, list[date]] = {}
     for asset_id, day in connection.execute(
         """
-        select a.asset_id, d.as_of_date
-        from (
+        with matched as (
             select asset_id, min(valid_from) as first_match
             from silver.component_vuln group by asset_id
-        ) as a
-        -- A row for every EPSS day, even if no asset has anything left to fix on it.
-        left join (select distinct as_of_date from gold.backtest_workload) as d
-            on d.as_of_date > a.first_match
-        order by a.asset_id, d.as_of_date desc
+        ),
+        shown as (
+            select distinct m.asset_id, d.as_of_date
+            from matched as m
+            join gold.backtest_workload as d on d.as_of_date > m.first_match
+            join silver.asset_component as c
+                on c.asset_id = m.asset_id and c.valid_from < d.as_of_date
+                and (c.valid_to is null or c.valid_to >= d.as_of_date)
+        )
+        select m.asset_id, s.as_of_date
+        from matched as m left join shown as s on s.asset_id = m.asset_id
+        order by m.asset_id, s.as_of_date desc
         """
     ).fetchall():
         found.setdefault(asset_id, [])
@@ -99,13 +112,18 @@ def read(
             f"no worklist for {asset_id!r}: either it is not in config/assets.yml, "
             "or no advisory ever matched it"
         )
-    if as_of is None and known[asset_id]:
-        as_of = known[asset_id][0]
+    if as_of is None:
+        as_of = newest_day(connection)
+        if known[asset_id] and as_of != known[asset_id][0]:
+            raise LookupError(
+                f"no worklist for {asset_id!r}: it is not in the inventory on {as_of}, the "
+                f"newest day. It was last in it on {known[asset_id][0]}"
+            )
     if as_of is None or as_of not in known[asset_id]:
         raise LookupError(
             f"no worklist for {asset_id!r} on {as_of or 'any day yet'}: a day must be after the "
-            "first match and in the backtest, with an EPSS file for the day before. "
-            "Run `vulnlake daily`"
+            "first match and in the backtest, with the asset in the inventory and an EPSS file for "
+            "the day before. Run `vulnlake daily`"
         )
     visible = """
         from silver.component_vuln as v

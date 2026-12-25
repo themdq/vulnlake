@@ -22,13 +22,18 @@ RULE_NAMES = {
 
 
 def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> None:
-    days = {asset: found for asset, found in worklist.days(connection).items() if found}
+    known = worklist.days(connection)
+    days = {asset: found for asset, found in known.items() if found}
     if not days:
-        st.info("No matches yet. Run `uv run vulnlake daily`.")
+        reason = "There are matches, but no day to show for them yet" if known else "No matches yet"
+        st.info(f"{reason}. Run `uv run vulnlake daily`.")
         return
+    newest = worklist.newest_day(connection)
     left, right = st.columns(2)
-    asset = left.selectbox("Asset", list(days))
+    asset = left.selectbox("Asset", sorted(days, key=lambda name: days[name][0] != newest))
     day = right.selectbox("As of 00:00 UTC on", days[asset])
+    if days[asset][0] != newest:
+        st.warning(f"{asset} is not in the inventory on {newest}. This is an older list.")
     work = worklist.read(connection, asset, tiers, as_of=day)
 
     cves = [cve for package in work.packages for cve in package.cves.values()]

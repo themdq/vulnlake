@@ -17,6 +17,7 @@ TABLES = (
     "gold.backtest_event",
     "gold.backtest_workload",
     "gold.cve_signal",
+    "silver.asset_component",
     "silver.component_vuln",
     "silver.cve_history",
     "silver.kev_history",
