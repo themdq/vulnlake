@@ -52,9 +52,12 @@ def test_extract_gives_the_same_answers_as_the_lake(
     extract: Path,
     backtest_lake: Path,  # noqa: F811
 ) -> None:
-    window = (date(2026, 6, 16), date(2026, 7, 5))
     with extract_parquet.connect(extract) as small, duckdb.connect(str(backtest_lake)) as full:
-        assert backtest.read_results(small, *window) == backtest.read_results(full, *window)
+        small_results, full_results = (
+            backtest.read_results(connection, date(2026, 6, 16), LAST, known_through=LAST)
+            for connection in (small, full)
+        )
+        assert small_results == full_results
         assert small.execute("select count(*) from silver.cve_history").fetchall() == (
             full.execute("select count(*) from silver.cve_history").fetchall()
         )

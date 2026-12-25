@@ -111,7 +111,8 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
     with duckdb.connect(str(data / "lake.duckdb")) as connection:
         connection.execute(
             """
-            create table gold.backtest_event (rule_name text, outcome text, as_of_date date);
+            create table gold.backtest_event
+                (rule_name text, outcome text, as_of_date date, kev_known_at timestamptz);
             create table gold.backtest_workload
                 (rule_name text, as_of_date date, flagged_count bigint, total_count bigint);
             """

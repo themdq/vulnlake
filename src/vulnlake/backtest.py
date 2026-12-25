@@ -2,7 +2,7 @@
 
 import math
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,20 @@ class Result:
     population: int
     """Published CVEs not yet in KEV, on the median day."""
 
+    @property
+    def judged(self) -> int:
+        """Listings that a rule could have flagged."""
+        return self.caught + self.missed
+
+    @property
+    def rate(self) -> float | None:
+        return self.caught / self.judged if self.judged else None
+
+    @property
+    def interval(self) -> tuple[float, float]:
+        """95% interval of the rate."""
+        return wilson_interval(self.caught, self.judged)
+
 
 def wilson_interval(successes: int, trials: int) -> tuple[float, float]:
     """95% interval for a proportion. Holds up for small samples, unlike the usual formula."""
@@ -36,8 +50,16 @@ def wilson_interval(successes: int, trials: int) -> tuple[float, float]:
     return (centre - spread) / scale, (centre + spread) / scale
 
 
-def read_results(connection: duckdb.DuckDBPyConnection, first: date, last: date) -> list[Result]:
-    """Every rule's result for listings from `first` to `last`, best catch rate first."""
+def read_results(
+    connection: duckdb.DuckDBPyConnection, first: date, last: date, *, known_through: date
+) -> list[Result]:
+    """Every rule's result for listings from `first` to `last`, best catch rate first.
+
+    `known_through` is the last day of the whole run. CISA can date a listing before the day it
+    is committed, and the KEV commit that pins the run does not have a later one.
+    """
+    # With its own time zone, so that the connection's does not matter.
+    known_before = datetime.combine(known_through + timedelta(days=1), time.min, UTC)
     rows = connection.execute(
         """
         with events as (
@@ -47,7 +69,7 @@ def read_results(connection: duckdb.DuckDBPyConnection, first: date, last: date)
                 count(*) filter (where outcome = 'missed') as missed,
                 count(*) filter (where outcome = 'not_published') as unpublished
             from gold.backtest_event
-            where as_of_date between $first and $last
+            where as_of_date between $first and $last and kev_known_at < $known_before
             group by rule_name
         ),
         workload as (
@@ -63,7 +85,7 @@ def read_results(connection: duckdb.DuckDBPyConnection, first: date, last: date)
         from events join workload using (rule_name)
         order by caught desc, rule_name
         """,
-        {"first": first, "last": last},
+        {"first": first, "last": last, "known_before": known_before},
     ).fetchall()
     return [Result(*row) for row in rows]
 
@@ -113,14 +135,13 @@ def render(rules: str, periods: dict[str, list[Result]], *, first: date, last: d
 
 
 def _row(result: Result) -> str:
-    judged = result.caught + result.missed
-    low, high = wilson_interval(result.caught, judged)
-    rate = result.caught / judged if judged else 0.0
+    low, high = result.interval
+    rate = result.rate or 0.0
     share = result.flagged / result.population if result.population else 0.0
     lift = f"{rate / share:.1f}x" if share else "n/a"
     return (
-        f"| {result.rule} | {result.caught} of {judged} | {rate:.1%} | {low:.1%} to {high:.1%} "
-        f"| {result.flagged:,} | {share:.1%} | {lift} |"
+        f"| {result.rule} | {result.caught} of {result.judged} | {rate:.1%} "
+        f"| {low:.1%} to {high:.1%} | {result.flagged:,} | {share:.1%} | {lift} |"
     )
 
 
@@ -142,21 +163,19 @@ def summary(
     """The same result as data, for readers that must not compute it again."""
     periods = []
     for name, start, end in periods_of(rules, last):
-        results = []
-        for result in read_results(connection, start, end):
-            judged = result.caught + result.missed
-            results.append(
-                {
-                    "rule": result.rule,
-                    "caught": result.caught,
-                    "missed": result.missed,
-                    "unpublished": result.unpublished,
-                    "rate": result.caught / judged if judged else None,
-                    "interval": wilson_interval(result.caught, judged),
-                    "flagged_per_day": result.flagged,
-                    "population": result.population,
-                }
-            )
+        results = [
+            {
+                "rule": result.rule,
+                "caught": result.caught,
+                "missed": result.missed,
+                "unpublished": result.unpublished,
+                "rate": result.rate,
+                "interval": result.interval,
+                "flagged_per_day": result.flagged,
+                "population": result.population,
+            }
+            for result in read_results(connection, start, end, known_through=last)
+        ]
         periods.append({"name": name, "first": str(start), "last": str(end), "results": results})
     caveat = "KEV listing is not first exploitation. Only the final period is a fair test."
     return {"rules": rules["version"], "caveat": caveat, "periods": periods}
@@ -172,7 +191,7 @@ def write_report(
     first: date = rules["backtest"]["first_listing_day"]
     with duckdb.connect(str(database), read_only=True) as connection:
         periods = {
-            name: read_results(connection, start, end)
+            name: read_results(connection, start, end, known_through=last)
             for name, start, end in periods_of(rules, last)
         }
     folder.mkdir(parents=True, exist_ok=True)

@@ -80,31 +80,30 @@ def show_worklist(connection: duckdb.DuckDBPyConnection, tiers: list[str]) -> No
     )
 
 
-def show_backtest(connection: duckdb.DuckDBPyConnection) -> None:
+def show_backtest(connection: duckdb.DuckDBPyConnection, today: date) -> None:
     st.markdown(
         "How many CVEs that CISA added to KEV were already flagged the day before? "
         "**KEV listing is not first exploitation**, so this measures agreement with CISA's list, "
         "not detection of attacks."
     )
-    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    yesterday = today - timedelta(days=1)
     for name, first, last in backtest.periods_of(dbt.load_rules(), yesterday):
         st.subheader(name)
-        results = backtest.read_results(connection, first, last)
+        results = backtest.read_results(connection, first, last, known_through=yesterday)
         if not results:
             st.write("No listings yet.")
             continue
         rows = []
         for result in results:
-            judged = result.caught + result.missed
-            low, high = backtest.wilson_interval(result.caught, judged)
+            low, high = result.interval
             rows.append(
                 {
                     "Rule": RULE_NAMES.get(result.rule, result.rule),
-                    "Caught": f"{result.caught} of {judged}",
-                    "Rate": f"{result.caught / judged:.1%}" if judged else "n/a",
+                    "Caught": f"{result.caught} of {result.judged}",
+                    "Rate": "n/a" if result.rate is None else f"{result.rate:.1%}",
                     "95% interval": f"{low:.0%} to {high:.0%}",
                     "Flagged per day": result.flagged,
-                    "rate": result.caught / judged if judged else None,
+                    "rate": result.rate,
                     "low": low,
                     "high": high,
                 }
@@ -200,11 +199,12 @@ def main() -> None:
         return
     tiers = [tier["name"] for tier in dbt.load_rules()["tiers"]]
     with extract_parquet.connect(EXTRACT) as connection:
+        today = datetime.now(UTC).date()
         work, test, past = st.tabs(["What to fix", "Backtest", "What was known"])
         with work:
             show_worklist(connection, tiers)
         with test:
-            show_backtest(connection)
+            show_backtest(connection, today)
         with past:
             show_past(connection)
     st.caption(

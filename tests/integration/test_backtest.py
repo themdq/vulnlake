@@ -15,7 +15,7 @@ import pyarrow as pa
 import pytest
 
 from vulnlake import cli, dbt
-from vulnlake.backtest import write_report
+from vulnlake.backtest import read_results, summary, write_report
 from vulnlake.lake.tables import CVE_CHANGE, EPSS_DAILY, KEV_SNAPSHOT, TableDefinition
 from vulnlake.raw_store import RawStore
 
@@ -241,7 +241,43 @@ def test_report_and_inputs_are_written_from_the_tables(lake: Path, tmp_path: Pat
     text = report.read_text(encoding="utf-8")
     assert "| signal | 4 of 9 | 44.4% |" in text
     assert "1 more were not published" in text
+    write_report(
+        lake, tmp_path / "raw", tmp_path / "out", rules=dbt.load_rules(), last=date(2026, 7, 2)
+    )
+    assert "| signal | 4 of 8 | 50.0% |" in report.read_text(encoding="utf-8")
     assert "kev,2026-07-01,kev-1" in (tmp_path / "out" / "v1-inputs.csv").read_text("utf-8")
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/New_York", "Asia/Tokyo"])
+@pytest.mark.parametrize(("known_through", "judged"), [(2, 8), (3, 9)])
+def test_a_listing_counts_only_once_its_commit_is_public(
+    lake: Path, zone: str, known_through: int, judged: int
+) -> None:
+    """CVE-1-9 is dated 07-02, but its commit came two hours after that day ended."""
+    listed = date(2026, 7, 2)
+    with duckdb.connect(str(lake), read_only=True) as connection:
+        connection.execute(f"set TimeZone = '{zone}'")
+        results = read_results(
+            connection, listed, listed, known_through=date(2026, 7, known_through)
+        )
+    assert {result.rule: result.judged for result in results} == {
+        rule: judged for rule in ("signal", "cvss_critical", "epss_only", "ssvc_only")
+    }
+
+
+@pytest.mark.parametrize(("last", "judged"), [(2, 8), (5, 9)])
+def test_a_late_commit_counts_in_its_period_once_the_run_has_passed_it(
+    lake: Path, last: int, judged: int
+) -> None:
+    rules = dbt.load_rules()
+    rules["backtest"] |= {
+        "exploratory_until": date(2026, 7, 2),
+        "final_from": date(2026, 7, 3),
+    }
+    with duckdb.connect(str(lake), read_only=True) as connection:
+        exploratory, _ = summary(connection, rules, date(2026, 7, last))["periods"]
+    (signal,) = [result for result in exploratory["results"] if result["rule"] == "signal"]
+    assert signal["caught"] + signal["missed"] == judged
 
 
 def test_as_of_command_answers_for_one_cve_and_date(
