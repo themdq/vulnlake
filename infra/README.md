@@ -171,7 +171,7 @@ If the credentials expire, rerun the command. Uploaded files are skipped.
 
 ## 7. Load
 
-The warehouse is rebuilt from the raw files and never copied: Iceberg metadata holds absolute S3 paths. A first load needs about 5 GB of memory.
+The warehouse is rebuilt from the raw files and never copied: Iceberg metadata holds absolute S3 paths. A first load of the local lake fit in a 2.5 GB container on 2026-12-25.
 
 ```
 creds $PROFILE $ACCOUNT &&
@@ -318,7 +318,7 @@ The disk and the public IPv4 address add about $6 a month. That is over the $5 b
 
 ### From GitHub to Airflow
 
-Do steps 6 to 8 first: a first full load does not fit on the small server. The server starts its first run as soon as it is up, so stop the other writer before:
+Do steps 6 to 8 first, so that the server only has to catch up: a full first load on it has not been tried. The server starts its first run as soon as it is up, so stop the other writer before:
 
 ```
 gh workflow disable daily.yml
