@@ -532,7 +532,7 @@ def test_daily_loads_what_arrived_and_names_the_sources_that_failed(
     assert dbt_calls == [(("build",), "aws")]
 
 
-def test_daily_builds_after_a_failed_load_and_names_each_failed_source_once(
+def test_daily_does_not_build_after_a_failed_load_and_names_each_failed_source_once(
     aws: None,
     daily_sources: None,
     dbt_calls: list[tuple[tuple[str, ...], str]],
@@ -558,8 +558,8 @@ def test_daily_builds_after_a_failed_load_and_names_each_failed_source_once(
 
     assert stop.value.code == 1
     assert capsys.readouterr().err == "daily: failed sources: kev, cve\n"
-    assert len(cloud_rows("bronze.asset_component")) > 0
-    assert dbt_calls == [(("build",), "aws")]
+    assert len(cloud_rows("bronze.asset_component")) > 0, "the others are loaded anyway"
+    assert dbt_calls == []
 
 
 @pytest.mark.parametrize("command", ["load", "daily"])
