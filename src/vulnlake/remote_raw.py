@@ -7,9 +7,7 @@ Several processes on one machine may pull and push at the same time.
 """
 
 import hashlib
-import os
 import time
-import uuid
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -20,6 +18,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from vulnlake.manifest import MANIFEST_SUFFIX, ManifestEntry
+from vulnlake.raw_store import whole_file
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
@@ -191,21 +190,13 @@ def _raw_file(sidecar: Path) -> Path:
 
 def _write(target: Path, chunks: Iterable[bytes], entry: ManifestEntry | None = None) -> None:
     """Write the whole file or nothing. With an entry, the content must match its hash."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_name(f".{target.name}.{uuid.uuid4().hex}.partial")
     digest = hashlib.sha256()
-    try:
-        with partial.open("xb") as file:
-            for chunk in chunks:
-                file.write(chunk)
-                digest.update(chunk)
-            file.flush()
-            os.fsync(file.fileno())
+    with whole_file(target, replace=True) as file:
+        for chunk in chunks:
+            file.write(chunk)
+            digest.update(chunk)
         if entry and digest.hexdigest() != entry.sha256:
             raise ValueError(f"{entry.path} does not match its recorded hash")
-        partial.replace(target)
-    finally:
-        partial.unlink(missing_ok=True)
 
 
 def _sha256(path: Path) -> str:

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from vulnlake.manifest import ManifestEntry, Status, current_entries, read_entries
-from vulnlake.raw_store import RawStore, new_run_id
+from vulnlake.raw_store import RawStore, new_run_id, whole_file
 
 KNOWN_AT = datetime(2026, 12, 23, 19, 50, 11, tzinfo=UTC)
 FETCHED_AT = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
@@ -87,6 +87,30 @@ def test_failed_write_leaves_nothing_behind(
         save(RawStore(tmp_path), "run-1")
 
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+def test_whole_file_can_replace_an_earlier_one(tmp_path: Path) -> None:
+    target = tmp_path / "file"
+    target.write_bytes(b"old")
+
+    with whole_file(target, replace=True) as file:
+        file.write(b"new")
+        assert target.read_bytes() == b"old"
+
+    assert list(tmp_path.iterdir()) == [target]
+    assert target.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_whole_file_does_nothing_if_the_caller_fails(tmp_path: Path, replace: bool) -> None:
+    with (
+        pytest.raises(ValueError, match="bad content"),
+        whole_file(tmp_path / "file", replace=replace) as file,
+    ):
+        file.write(b"half")
+        raise ValueError("bad content")
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_naive_timestamps_are_refused(tmp_path: Path) -> None:

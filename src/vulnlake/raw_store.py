@@ -3,8 +3,11 @@
 import hashlib
 import os
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from vulnlake.manifest import MANIFEST_SUFFIX, ManifestEntry, Status
 
@@ -56,15 +59,27 @@ class RawStore:
         return entry
 
 
-def _write_once(target: Path, content: bytes) -> None:
-    """Write the whole file or nothing. Raises FileExistsError if the target exists."""
+@contextmanager
+def whole_file(target: Path, *, replace: bool = False) -> Iterator[BinaryIO]:
+    """Write the whole file or nothing: `target` appears when the block ends without an error.
+
+    An existing target raises FileExistsError, unless `replace` is set.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f".{target.name}.{uuid.uuid4().hex}.partial")
     try:
         with partial.open("xb") as file:
-            file.write(content)
+            yield file
             file.flush()
             os.fsync(file.fileno())
-        target.hardlink_to(partial)  # unlike a rename, this fails if the target exists
+        if replace:
+            partial.replace(target)
+        else:
+            target.hardlink_to(partial)  # unlike a rename, this fails if the target exists
     finally:
         partial.unlink(missing_ok=True)
+
+
+def _write_once(target: Path, content: bytes) -> None:
+    with whole_file(target) as file:
+        file.write(content)
