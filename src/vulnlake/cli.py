@@ -222,7 +222,7 @@ def _extract_epss(args: argparse.Namespace) -> None:
     _report("epss", result.entries)
     if result.new_gaps:
         for day in result.new_gaps:
-            print(f"epss: no file for {day}", file=sys.stderr)
+            print(f"epss: no good file for {day}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -260,7 +260,7 @@ def _daily(args: argparse.Namespace) -> None:
     ):
         try:
             extract(args)
-        except SystemExit:  # a missing EPSS day, which it has reported
+        except SystemExit:  # an EPSS day without a good file, which it has reported
             failed.append(source)
         except Exception:
             logging.exception("%s failed", source)

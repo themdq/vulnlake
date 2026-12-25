@@ -44,7 +44,7 @@ def test_extract_epss_fails_loudly_when_a_past_day_is_missing(
         cli.main(["--data-dir", str(tmp_path), "extract", "epss", "--from", "2026-06-15"])
 
     assert stop.value.code == 1
-    assert "epss: no file for 2026-06-15" in capsys.readouterr().err
+    assert "epss: no good file for 2026-06-15" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

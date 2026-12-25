@@ -29,14 +29,14 @@ KNOWN_GAPS = frozenset(
     }
 )
 _DOWNLOADS = 4
-_SCORE_DATE = re.compile(rb"^#.*score_date:([^,\s]+)")
+_HEADER = re.compile(rb"#model_version:[^,\s]+,score_date:([^,\s]+)")
 
 
 @dataclass(frozen=True)
 class EpssResult:
     entries: list[ManifestEntry]
     new_gaps: list[date]
-    """Past days with no file that are not in KNOWN_GAPS."""
+    """Past days without a good file that are not in KNOWN_GAPS."""
 
 
 def extract(
@@ -65,6 +65,8 @@ def extract(
                     new_gaps.append(day)
                 continue
             status, known = _inspect(content, day)
+            if status == "quarantined" and day < fetched_at.date():
+                new_gaps.append(day)
             entries.append(
                 store.save(
                     source=SOURCE,
@@ -95,14 +97,16 @@ def known_at(content: bytes, day: date) -> datetime:
 def _inspect(content: bytes, day: date) -> tuple[Status, datetime]:
     """The file's status and `known_at`, from unzipping it once.
 
-    A damaged file, or one whose header date is unreadable or for another day, is
-    quarantined, so the next run fetches the day again.
+    A damaged file, or one whose header is unreadable or for another day, is quarantined, so
+    the next run fetches the day again. The first files had no header, and that is fine.
     """
     end_of_day = datetime.combine(day, time(23, 59, 59), tzinfo=UTC)
     try:
         header = gzip.decompress(content).split(b"\n", 1)[0]
-        if not (match := _SCORE_DATE.match(header)):
+        if not header.startswith(b"#"):
             return "ok", end_of_day
+        if not (match := _HEADER.match(header)):
+            return "quarantined", end_of_day
         written = match[1].decode()
         stamp = datetime.fromisoformat(written)
     except OSError, EOFError, zlib.error, ValueError:
